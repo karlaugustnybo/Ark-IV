@@ -187,8 +187,8 @@ These guide the open choices. They are not implementation rules.
 - **Missing has a reason.** Evidence fields carry typed states, never bare nulls.
 - **Validate at write time.** Writers record counts, hashes and invariants as
   they write, so readers do not re-scan.
-- **Everything is instrumented.** Every stage reports its phases, work counts
-  and resource use.
+- **Everything is profiled.** Every stage reports detailed timing, work counts
+  and resource use, down to phases and units (see [Profiling](#profiling)).
 - **Use the cores you pay for.** See [CPU utilization](#cpu-utilization).
 
 ## Architecture
@@ -474,9 +474,10 @@ nullable-boolean conventions such as `IS DISTINCT FROM false`.
 ### 15. Execution
 
 **Decided.** Builds are deterministic, with pinned geometry library versions and
-the environment recorded. Stages report phases, work counts and resource
-samples, extending the existing runtime monitoring. Existing `justfile` data
-recipes end up as thin wrappers.
+the environment recorded. Every stage is profiled as described in
+[Profiling](#profiling), extending the existing runtime monitoring
+(`ark_pipeline/runtime/`). Existing `justfile` data recipes end up as thin
+wrappers.
 
 **Open.** Command-line design (a single `ark` command with build, status,
 explain, diff, publish and bench is the sketch), parallelism and memory
@@ -711,6 +712,56 @@ length of that phase.
   upload and restore), steps that finish in seconds, and the 1–2-core local
   checks. There, overlap work with transfer where it is simple, and otherwise
   accept the idle cores.
+
+### Profiling
+
+Every stage, including acquisition, validation, tiles and serving, is profiled
+in detail. Without profiles, the speed claims in this document cannot be checked
+and regressions cannot be found. Profiling has two layers, so that detail does
+not cost build speed.
+
+**Always on, in every build.** Cheap structured timing that lands in the
+output's record (see [identity and partitions](redesign_identity_partitions.md)),
+so every artifact says what it cost:
+
+- **Nested spans** for stage → phase → sub-phase, each with wall time, CPU time
+  (user and system), peak and mean RSS, bytes read and written, and spill bytes.
+- **Work counts and throughput** per phase: rows, species, cells, nonzeros,
+  units, bytes, and the rate per second and per core.
+- **Per-unit timing** for partitioned work (each species cover, each matrix
+  partition, each tile batch), so skew and outliers such as the ~188 s single
+  polygon are visible without a rerun.
+- **Utilization over time** from the existing resource sampler: CPU per core,
+  memory, disk and network, aligned with the spans
+  (see [CPU utilization](#cpu-utilization)).
+- **Wait time** (I/O, locks, queues between workers) recorded separately from
+  compute, so a phase that is slow because it waits is not mistaken for one that
+  computes slowly.
+- **Native engine detail** where an engine provides it, such as DuckDB's
+  per-operator timings for every query a stage runs.
+
+**On demand, for investigations.** One flag turns on deep profiling for a stage
+or a single unit: a sampling profiler that sees native frames (GEOS, h3,
+Arrow, NumPy) as well as Python, with flame graphs and per-function tables
+saved next to the run's results. Sampling keeps overhead low enough to profile
+the real workload, not a toy. Earlier cProfile work showed that Python-only
+profiles miss native SQL time
+([pair aggregation](../performance/pair_aggregation_performance.md)).
+
+Rules:
+
+- **Overhead is measured.** The always-on layer has an overhead budget (a
+  target of about 1% of stage wall time, to be checked on the fixture). If it
+  exceeds that, coarsen the spans rather than drop the stage's profile.
+- **Profiles never affect outputs or identity.** They live in records and
+  results, never in keys or artifact bytes.
+- **Comparable by default.** Records name the sandbox host class, core count
+  and memory limit, so the build diff can report time and utilization changes
+  per phase between two generations, next to the data changes.
+- **Timings count only from the cloud** ([Where tests run](#where-tests-run)).
+  Local profiles are for finding hot spots, not for evidence.
+- A ported stage is not done until its profile shows where its time goes and
+  its utilization is explained.
 
 ## Technology
 
