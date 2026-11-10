@@ -479,9 +479,44 @@ the environment recorded. Every stage is profiled as described in
 (`ark_pipeline/runtime/`). Existing `justfile` data recipes end up as thin
 wrappers.
 
+**Resume.** A failed or stopped sandbox run loses at most a few minutes of
+work. The 22 October build lost its spatial-analytics progress to a deadline,
+and its continuation crashed with exit 139; neither should cost more than the
+unit in flight.
+
+- **Progress is persisted during the run, not at its end.** Sandbox disk dies
+  with the sandbox, so finished units are uploaded to the cloud store as they
+  complete, in packs flushed every few minutes or few GB, whichever comes first.
+- **A run journal** in the cloud store is appended after each flush: the
+  records of everything completed so far. The build manifest is the journal's
+  final state. A new sandbox resumes by reading the journal and computing only
+  the keys it lacks. This is the normal lookup, not a separate restore mode.
+- **Crash-safe ordering.** A blob is uploaded and its checksum verified before
+  the journal names it, and the journal is replaced atomically. A crash at any
+  point leaves a valid, slightly shorter journal; an unreferenced blob is
+  garbage for the cleanup step, never a corrupt input.
+- **Scratch that is expensive is checkpointed.** Persistence classes (see
+  [identity and partitions](redesign_identity_partitions.md)) decide what a
+  finished build keeps. During a run, any scratch output that took longer than
+  a few minutes to compute is flushed too, and becomes deletable once the build
+  completes. Cheap scratch is recomputed.
+- **Deadlines end runs cleanly.** A run watches the sandbox's time limit and
+  stops taking new units early enough to finish and flush the ones in flight.
+  It also flushes on termination signals where it can.
+- **Granularity matches the work.** Long stages are split into units small
+  enough (a species cover, a matrix partition, a tile batch) that the unit in
+  flight is never a large share of the stage. A stage that cannot be split
+  checkpoints its own phases.
+- **Resume is tested.** A test kills a fixture build at random points, resumes
+  it, and requires the same content hashes as an uninterrupted build. A
+  resumed build that differs is a bug.
+- **Status shows progress.** Status reads the journal and reports, per stage,
+  units done, remaining and the estimated time left from per-unit profiles.
+
 **Open.** Command-line design (a single `ark` command with build, status,
 explain, diff, publish and bench is the sketch), parallelism and memory
-budgeting, and generated documentation.
+budgeting, flush interval and pack size (from the storage speed test), and
+generated documentation.
 
 ### 16. Cloud-first storage
 

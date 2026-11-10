@@ -169,7 +169,7 @@ pipeline stays in Python (Decided 4).
 | --- | --- | --- |
 | Blob | One file's bytes | The existing `file-<sha256>` artifact, unchanged |
 | Record | Key, preimage, content hash, file listing, counts, invariant results, licence class, resource use, git commit and dirty flag | Small JSON, carried inside the manifest |
-| Build manifest | The resolved profile and every record the build used or made | One catalog per build, like today's inventory |
+| Build manifest | The resolved profile and every record the build used or made | One catalog per build, like today's inventory; written incrementally as the run journal ([redesign §15](redesign.md#15-execution)) |
 
 - **Lookup is by manifest.** A sandbox pulls the manifests of the retained
   builds and unions their records. No separate index service or ledger.
