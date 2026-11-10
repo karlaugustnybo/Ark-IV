@@ -53,6 +53,14 @@ def checked_memberships(path: Path, profile: str | None = None) -> tuple[Path, s
     return source, receipt_hash, fine
 
 
+def receipted_support(source: Path) -> list[Path]:
+    """Resolution-7 source-support partitions recorded by a checked publication."""
+    outputs = json.loads((source / 'receipt.json').read_text())['outputs'].values()
+    return sorted(path for item in outputs
+                  if (path := source / item['filename']).parent == source / 'source_support'
+                  and path.name.startswith('base_'))
+
+
 @tracked_stage('spatial_analytics')
 def build(args):
     emit('phase', phase='Verify membership publication', force=True)
@@ -63,8 +71,11 @@ def build(args):
         raise ValueError('Duplicate boundary framework')
     if boundaries and args.jurisdictions:
         raise ValueError('Choose boundary catalogues or prepared jurisdiction memberships')
+    if (getattr(args, 'species', None) is None) != (getattr(args, 'species_systems', None) is None):
+        raise ValueError('Range-rarity map sums require both --species and --species-systems')
+    support = receipted_support(source)
     optional = {key: {'path': str(path.resolve()), 'sha256': sha256(path)}
-                for key in ('jurisdictions', 'weights', 'omissions') if (path := getattr(args, key, None)) is not None}
+                for key in ('jurisdictions', 'weights', 'omissions', 'species', 'species_systems') if (path := getattr(args, key, None)) is not None}
     optional.update({f'boundary:{key}': {'path': str(path.resolve()), 'sha256': sha256(path)}
                      for key, path in boundaries.items()})
     identity = {'schema_version': 1, 'memberships': membership_hash,
@@ -109,7 +120,8 @@ def build(args):
         result = build_spatial_analytics(connection, fine,
             target / 'work', profile=args.profile, membership_generation=identity['memberships'],
             coverage_status=args.coverage_status, jurisdictions=jurisdictions, weights=args.weights,
-            omissions=getattr(args, 'omissions', None))
+            omissions=getattr(args, 'omissions', None), support_paths=support,
+            species=(args.species, args.species_systems) if getattr(args, 'species', None) else None)
     result.update(boundary_result)
     emit('phase', phase='Validate and publish spatial analytics', force=True)
     outputs = {p.stem: p for p in (target / 'work').glob('*.parquet')}
@@ -143,6 +155,8 @@ def main(argv=None):
     p.add_argument('--boundary-catalogue', action='append', type=boundary_catalogue, help='Repeat framework=GeoJSON to build stewardship memberships from mapped cells')
     p.add_argument('--weights', type=Path)
     p.add_argument('--omissions', type=Path, help='Pinned missing_basin_relationships.parquet audit')
+    p.add_argument('--species', type=Path, help='Serving species.parquet for range-rarity map sums')
+    p.add_argument('--species-systems', type=Path, help='Serving species_systems.parquet paired with --species')
     p.add_argument('--memory-limit', default='1GB')
     p.add_argument('--threads', type=int, default=1)
     p.add_argument('--workers', type=positive_int, default=1,

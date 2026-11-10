@@ -140,6 +140,9 @@ def preparation_plan(args: argparse.Namespace) -> tuple[list[list[str]], dict[st
             *(['--jurisdictions', str(args.spatial_jurisdictions.expanduser().resolve())] if args.spatial_jurisdictions else []),
             *[v for name, path in (args.spatial_boundary_catalogue or []) for v in ('--boundary-catalogue', f'{name}={path.expanduser().resolve()}')],
             *(['--weights', str(args.spatial_weights.expanduser().resolve())] if args.spatial_weights else []),
+            # Written by `just global-prepare` above; enables range-rarity map sums.
+            "--species", str(analysis_root / 'build/species/species.parquet'),
+            "--species-systems", str(analysis_root / 'build/species/species_systems.parquet'),
             "--memory-limit", os.environ.get('DUCKDB_MEMORY_LIMIT') or default_duckdb_memory_limit(),
             "--scratch-dir", str(analysis_root / 'scratch/analysis'), "--threads", str(resources.duckdb_threads),
             "--workers", str(resources.spatial_workers)])

@@ -38,6 +38,23 @@ def rows(path: Path, columns: list[str]) -> Iterator[tuple]:
         yield from zip(*values, strict=True)
 
 
+RANGE_COLUMNS = ['iucn_sis_id', 'global_cell_count', 'global_mapped_area_km2',
+                 'coverage_status', 'membership_generation', 'affected_by_missing_basins',
+                 'point_only']
+
+
+def range_rows(generation: Path) -> Iterator[tuple]:
+    """Yield checksum-verified global range denominators with text species IDs."""
+    from backend.spatial_analysis import checked_artifact
+
+    path = checked_artifact(generation.resolve(strict=True), 'species_ranges')
+    # Generations built before source-support flags keep point_only unknown.
+    available = [c for c in RANGE_COLUMNS if c in pq.ParquetFile(path).schema_arrow.names]
+    for row in rows(path, available):
+        values = dict(zip(available, row, strict=True))
+        yield (str(values['iucn_sis_id']), *(values.get(c) for c in RANGE_COLUMNS[1:]))
+
+
 def partition_row_count(parts_dir: Path | None) -> int | None:
     """Return the total rows in partitioned Parquet data without scanning it."""
     if parts_dir is None:
@@ -61,7 +78,7 @@ async def load() -> None:
         async with connection.transaction():
             await connection.execute(
                 "TRUNCATE species_passage_cells, cell_species, cell_species_lists, species_cells, cell_boundaries, species_systems, "
-                "species, species_phylogenetic_scores, app_stats CASCADE"
+                "species, species_phylogenetic_scores, species_ranges, app_stats CASCADE"
             )
             species_columns = [
                 "gbif_accepted_id",
@@ -108,6 +125,10 @@ async def load() -> None:
                            'gap_upper_myr']
                 await connection.copy_records_to_table('species_phylogenetic_scores',
                     records=rows(phylogenetic_path, columns), columns=columns)
+            if settings.spatial_analysis_generation_path is not None:
+                await connection.copy_records_to_table('species_ranges',
+                    records=range_rows(settings.spatial_analysis_generation_path),
+                    columns=RANGE_COLUMNS)
             system_columns = ["gbif_accepted_id", "system"]
             await connection.copy_records_to_table(
                 "species_systems",

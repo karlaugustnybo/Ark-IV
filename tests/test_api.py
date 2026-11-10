@@ -31,6 +31,8 @@ class RecordingPool:
 
     async def fetchrow(self, sql: str, *values: object) -> dict[str, object]:
         self.calls.append(("fetchrow", sql, values))
+        if "species_ranges" in sql:
+            return {"loaded": True}
         if self.literal_total is not None and len(self.calls) == 1:
             return {"total": self.literal_total, "best_rank": None}
         return {"total": self.total, "best_rank": self.best_rank}
@@ -152,7 +154,7 @@ class SpeciesApiTests(unittest.IsolatedAsyncioTestCase):
                     state=object(), search="", page=1, per_page=10, score=score
                 )
             sql, values = pool.calls[-1][1], pool.calls[-1][2]
-            self.assertEqual(values[-1], score)
+            self.assertEqual(values[-3], score)
             self.assertEqual("'Missing Family (' || $7" in sql, labelled)
             self.assertIn("WHEN gap_myr IS NULL OR phylogenetic_status IS NOT NULL THEN NULL", sql)
             self.assertIn(
@@ -161,6 +163,37 @@ class SpeciesApiTests(unittest.IsolatedAsyncioTestCase):
             )
             # Rows loaded before the bounds existed fall back to the scored gap.
             self.assertIn("COALESCE(phylo.gap_upper_myr, CASE WHEN phylo.phylogenetic_status IS NULL", sql)
+
+    async def test_range_rarity_divides_every_score_mode_by_mapped_cells(self) -> None:
+        for enabled, point_only in ((False, False), (True, False), (True, True)):
+            pool = RecordingPool()
+            with patch("backend.app.get_pool", return_value=pool):
+                await species_page.fn(state=object(), search="", page=1, per_page=10,
+                                      score="expected-loss-upper", range_rarity=enabled,
+                                      include_point_only=point_only)
+            sql, values = pool.calls[-1][1], pool.calls[-1][2]
+            self.assertEqual(tuple(values[-2:]), (enabled, point_only))
+            # One divisor wraps the whole score CASE; a missing range stays null,
+            # and point-only species stay null unless explicitly included.
+            self.assertIn("/ CASE WHEN NOT $24::boolean THEN 1", sql)
+            self.assertIn("WHEN range_point_only AND NOT $25::boolean THEN NULL", sql)
+            self.assertIn("ranges ON ranges.range_sis_id = filtered_species.iucn_sis_id", sql)
+            self.assertEqual(
+                any("FROM species_ranges) AS loaded" in call[1] for call in pool.calls), enabled
+            )
+
+    async def test_range_rarity_without_loaded_ranges_is_unavailable(self) -> None:
+        class EmptyRangesPool(RecordingPool):
+            async def fetchrow(self, sql: str, *values: object) -> dict[str, object]:
+                if "species_ranges" in sql:
+                    return {"loaded": False}
+                return await super().fetchrow(sql, *values)
+
+        pool = EmptyRangesPool()
+        with patch("backend.app.get_pool", return_value=pool), self.assertRaises(HTTPException) as caught:
+            await species_page.fn(state=object(), search="", page=1, per_page=10, range_rarity=True)
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(len(pool.calls), 0)
 
     def test_expected_loss_uses_pinned_edge2_point_probabilities(self) -> None:
         try:
@@ -212,6 +245,8 @@ class SpeciesApiTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("backend.app.get_pool", return_value=EmptyCellPool()),
             patch("backend.app._cell_boundary_memberships", return_value=memberships),
+            # Pin the partition lookup so a local data root cannot leak in.
+            patch("backend.app._res7_partition_path", return_value=None),
             patch("backend.app._external_res7_species_ids", return_value=[]),
         ):
             result = await cell_species.fn(

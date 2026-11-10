@@ -55,6 +55,14 @@ Its coarse result sums fine contributions. Continuous DNA-gap aggregation instea
 counts each distinct coarse species once. Both retain null/unscored coverage;
 neither changes the base integer metrics.
 
+When the membership generation retains source support, `species_ranges` also
+records `point_only` (null when support is absent or includes an unknown route).
+Supplying `--species` and `--species-systems` (the serving species exports) adds
+`rarity_sums_res7`/`res3`: per cell, system and threat/DNA bucket, the sums of
+`1/N` over point-only and other species. These are the sufficient statistics
+for a weight-editable range-rarity map; they are not yet served. Preparation
+passes the exports written by `just global-prepare` automatically.
+
 ## Mammal enrichment
 
 The optional `phylogenetic` acquisition profile registers the same pinned dated

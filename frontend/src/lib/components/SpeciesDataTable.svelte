@@ -46,6 +46,11 @@
     return value === 0 ? '0' : value.toFixed(1);
   }
 
+  // Range-rarity scores can be far below 0.01; keep two significant digits.
+  function score(value: number): string {
+    return value !== 0 && Math.abs(value) < 0.01 ? value.toPrecision(2) : value.toFixed(2);
+  }
+
   function statusClass(category: string): string {
     return (
       (
@@ -195,12 +200,19 @@
               <td data-label="Priority" class="score-cell"
                 >{#if row.priority != null}<span
                     class="score-value priority-value"
-                    title={row.priority_bounded && row.phylogenetic_status
-                      ? unavailable[row.phylogenetic_status] + boundNote
-                      : undefined}>{row.priority_bounded ? '≤ ' : ''}{row.priority.toFixed(2)}</span
+                    title={[
+                      row.priority_bounded && row.phylogenetic_status
+                        ? unavailable[row.phylogenetic_status] + boundNote
+                        : undefined,
+                      row.priority_note
+                    ]
+                      .filter(Boolean)
+                      .join(' ') || undefined}
+                    >{row.priority_bounded ? '≤ ' : ''}{score(row.priority)}</span
                   >{:else}<span
                     class="score-value missing-value"
-                    title={(row.phylogenetic_status && unavailable[row.phylogenetic_status]) ??
+                    title={row.priority_note ??
+                      (row.phylogenetic_status && unavailable[row.phylogenetic_status]) ??
                       'No unsequenced history for this species'}>Unscored</span
                   >{/if}</td
               >

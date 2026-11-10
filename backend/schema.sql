@@ -174,3 +174,16 @@ ALTER TABLE species_phylogenetic_scores ADD COLUMN IF NOT EXISTS assembly_report
 ALTER TABLE species_phylogenetic_scores ADD COLUMN IF NOT EXISTS resampling_reported BOOLEAN;
 -- Marginal gap if the species is unsequenced, also for withheld species.
 ALTER TABLE species_phylogenetic_scores ADD COLUMN IF NOT EXISTS gap_upper_myr DOUBLE PRECISION;
+
+-- Global range denominators from the selected spatial analysis generation.
+-- `global_cell_count` counts distinct mapped resolution-7 cells (any-touch), not
+-- occupancy; table range-rarity weighting divides priority by it.
+CREATE TABLE IF NOT EXISTS species_ranges (
+    iucn_sis_id TEXT PRIMARY KEY,
+    global_cell_count BIGINT NOT NULL CHECK (global_cell_count > 0),
+    global_mapped_area_km2 DOUBLE PRECISION NOT NULL,
+    coverage_status TEXT NOT NULL,
+    membership_generation TEXT NOT NULL,
+    affected_by_missing_basins BOOLEAN
+);
+ALTER TABLE species_ranges ADD COLUMN IF NOT EXISTS point_only BOOLEAN;

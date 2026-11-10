@@ -45,6 +45,14 @@ class SpeciesRow:
     # unavailable_tree_identity, unsafe_genomic_identity, baseline_incomplete
     # (gap is an upper bound) or not_loaded (no phylogenetic generation row).
     phylogenetic_status: str | None = None
+    # Distinct mapped resolution-7 cells worldwide; null without a loaded range.
+    range_cells: int | None = None
+    # True when the denominator is undercounted (partial coverage or missing
+    # HydroBASINS geometry), so range-rarity priority is an upper bound.
+    range_incomplete: bool | None = None
+    # Every mapped cell comes from IUCN point records only; null when the
+    # membership generation retained no source support.
+    range_point_only: bool | None = None
 
 
 @dataclass

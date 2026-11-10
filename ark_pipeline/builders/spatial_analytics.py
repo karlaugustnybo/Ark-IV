@@ -22,7 +22,12 @@ from h3.api import basic_int as h3_int
 
 from ark_pipeline.aggregation.membership_contract import canonical_memberships
 from ark_pipeline.aggregation.pairs import RES3_PARENT_SQL
-from ark_pipeline.aggregation.species_lists import sql_path
+from ark_pipeline.aggregation.species_lists import SOURCE_BITS, sql_path
+from ark_pipeline.builders.coarse_cache import (
+    DNA_SCORE_PREDICATES,
+    SYSTEM_PREDICATES,
+    THREAT_SCORE_PREDICATES,
+)
 from ark_pipeline.runtime.progress import emit
 from ark_pipeline.spatial.boundaries import cell_geometry
 from ark_pipeline.tile_spatial import BoundaryBatchIndex
@@ -154,11 +159,16 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
                             output: Path, *, profile: str, membership_generation: str,
                             coverage_status: str, jurisdictions: Path | None = None,
                             weights: Path | None = None,
-                            omissions: Path | None = None) -> dict:
+                            omissions: Path | None = None,
+                            support_paths: list[Path] | None = None,
+                            species: tuple[Path, Path] | None = None) -> dict:
     """Caller pins complete inputs; DuckDB sort/group work can spill to scratch.
 
     coverage_status is explicit (complete/partial/unknown). It must describe the
     supplied global generation, never the currently selected viewport.
+    support_paths are the generation's resolution-7 source-support partitions;
+    without them `point_only` stays unknown. species is the serving
+    (species.parquet, species_systems.parquet) pair used for map rarity sums.
     """
     if coverage_status not in ('complete', 'partial', 'unknown') or not profile or not membership_generation:
         raise ValueError('Require explicit profile, generation and coverage status')
@@ -201,6 +211,17 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
         omission_join = f'LEFT JOIN read_parquet({sql_path(omitted)}) o USING(iucn_sis_id)'
         omission_columns = '''coalesce(o.missing_basin_relationships, 0)::BIGINT AS missing_basin_relationships,
             (o.missing_basin_relationships IS NOT NULL) AS affected_by_missing_basins'''
+    point_column, point_join = 'NULL::BOOLEAN AS point_only', ''
+    if support_paths:
+        support = '[' + ','.join(sql_path(p) for p in support_paths) + ']'
+        # Point-only: no polygon or basin supplied any mapped cell. An unknown
+        # route leaves the flag unknown rather than false.
+        connection.execute(f"""CREATE OR REPLACE TEMP VIEW analytical_support AS
+            SELECT iucn_sis_id::BIGINT AS iucn_sis_id, bit_or(source_support) AS mask
+            FROM read_parquet({support}) GROUP BY 1""")
+        point_join = 'LEFT JOIN analytical_support s USING(iucn_sis_id)'
+        point_column = (f"CASE WHEN s.mask IS NULL OR s.mask & {SOURCE_BITS['unknown']} != 0 THEN NULL "
+                        f"ELSE s.mask = {SOURCE_BITS['point']} END AS point_only")
     ranges = output / 'species_ranges.parquet'
     emit('phase', phase='Global species range denominators', force=True)
     # Attach cell-level values before expanding the species lists. Range
@@ -213,7 +234,8 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
         sum(cell_area_km2)::DOUBLE AS global_mapped_area_km2, {metadata}
         FROM ({range_memberships})
         GROUP BY iucn_sis_id)
-        SELECT mapped.*, {omission_columns} FROM mapped {omission_join} ORDER BY iucn_sis_id)
+        SELECT mapped.*, {omission_columns}, {point_column}
+        FROM mapped {omission_join} {point_join} ORDER BY iucn_sis_id)
         TO {sql_path(ranges)} (FORMAT PARQUET, COMPRESSION ZSTD)""", canonical)
     result = {'species': pq.read_metadata(ranges).num_rows, 'range_bytes': ranges.stat().st_size,
               'membership_strategy': 'validated-canonical' if canonical else 'distinct',
@@ -275,8 +297,65 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
             sum(unscored_species)::BIGINT AS unscored_memberships, {metadata}
             FROM read_parquet({sql_path(fine)}) GROUP BY 1 ORDER BY 1)
             TO {sql_path(output / 'range_rarity_res3.parquet')} (FORMAT PARQUET, COMPRESSION ZSTD)""")
+    if species:
+        emit('phase', phase='Range-rarity map sums', force=True)
+        result['rarity_species'] = build_rarity_sums(connection, ranges, *species, output, metadata)
     areas_path.unlink()
     return result
+
+
+def build_rarity_sums(connection: duckdb.DuckDBPyConnection, ranges: Path, species: Path,
+                      systems: Path, output: Path, metadata: str) -> int:
+    """Write per-cell sums of 1/N_s by system and threat/DNA bucket.
+
+    These are the sufficient statistics for a range-rarity map with editable
+    weights: score(c) = sum(w_threat * w_dna * rarity) over the 30 buckets, and
+    adding `point_only_rarity` includes point-only species (unknown support
+    counts as not point-only). Bucket predicates are the base map's, so species
+    outside them contribute nothing. Only nonzero buckets get rows. Coarse cells
+    sum their fine rows, so each scored species totals one unit per resolution.
+    """
+    threat = ' '.join(f"WHEN {sql} THEN '{key}'" for key, sql in THREAT_SCORE_PREDICATES.items())
+    dna = ' '.join(f"WHEN {sql} THEN '{key}'" for key, sql in DNA_SCORE_PREDICATES.items())
+    by_system = ' UNION ALL '.join(
+        f"SELECT iucn_sis_id, '{name}' AS system, threat, dna, share, point_only FROM classified WHERE {sql}"
+        for name, sql in SYSTEM_PREDICATES.items())
+    connection.execute(f"""CREATE OR REPLACE TEMP TABLE rarity_species AS
+        WITH info AS (
+            SELECT try_cast(gbif_accepted_id AS BIGINT) AS iucn_sis_id, *
+            FROM read_parquet({sql_path(species)})
+            WHERE cast(try_cast(gbif_accepted_id AS BIGINT) AS VARCHAR) = gbif_accepted_id),
+        flags AS (
+            SELECT gbif_accepted_id,
+                bool_or(system = 'Terrestrial') AS is_terrestrial,
+                bool_or(system = 'Freshwater') AS is_freshwater,
+                bool_or(system = 'Marine') AS is_marine
+            FROM read_parquet({sql_path(systems)}) GROUP BY 1),
+        classified AS (
+            SELECT r.iucn_sis_id, 1.0 / r.global_cell_count AS share,
+                coalesce(r.point_only, false) AS point_only,
+                CASE {threat} END AS threat, CASE {dna} END AS dna,
+                coalesce(f.is_terrestrial, false) AS is_terrestrial,
+                coalesce(f.is_freshwater, false) AS is_freshwater,
+                coalesce(f.is_marine, false) AS is_marine
+            FROM read_parquet({sql_path(ranges)}) r
+            JOIN info USING(iucn_sis_id)
+            LEFT JOIN flags f USING(gbif_accepted_id))
+        SELECT * FROM ({by_system}) WHERE threat IS NOT NULL AND dna IS NOT NULL""")
+    fine = output / 'rarity_sums_res7.parquet'
+    connection.execute(f"""COPY (SELECT p.h3_index, s.system, s.threat, s.dna,
+            coalesce(sum(s.share) FILTER (WHERE NOT s.point_only), 0)::DOUBLE AS rarity,
+            coalesce(sum(s.share) FILTER (WHERE s.point_only), 0)::DOUBLE AS point_only_rarity,
+            {metadata}
+        FROM analytical_pairs p JOIN rarity_species s USING(iucn_sis_id)
+        GROUP BY ALL ORDER BY 1, 2, 3, 4)
+        TO {sql_path(fine)} (FORMAT PARQUET, COMPRESSION ZSTD)""")
+    connection.execute(f"""COPY (SELECT {RES3_PARENT_SQL} AS h3_index, system, threat, dna,
+            sum(rarity)::DOUBLE AS rarity, sum(point_only_rarity)::DOUBLE AS point_only_rarity,
+            {metadata}
+        FROM read_parquet({sql_path(fine)}) GROUP BY ALL ORDER BY 1, 2, 3, 4)
+        TO {sql_path(output / 'rarity_sums_res3.parquet')} (FORMAT PARQUET, COMPRESSION ZSTD)""")
+    return connection.execute('SELECT count(DISTINCT iucn_sis_id) FROM rarity_species').fetchone()[0]
 
 
 def support_summary(connection, support_paths: list[Path], h3_index: int) -> dict:

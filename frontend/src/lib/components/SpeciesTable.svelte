@@ -5,7 +5,7 @@
   import { api, type SpeciesPage } from '$lib/api/client';
   import SpeciesDataTable from '$lib/components/SpeciesDataTable.svelte';
   import { dnaStatus, type SpeciesSortKey, type SpeciesTableRow } from '$lib/species-table';
-  import { scoreMode, weights } from '$lib/stores/weights';
+  import { includePointOnly, rangeRarity, scoreMode, weights } from '$lib/stores/weights';
   import { boundaryFilters } from '$lib/stores/boundaries';
   import {
     tableDna,
@@ -60,10 +60,23 @@
     bounded:
       row.phylogenetic_status === 'baseline_incomplete' ||
       (upper && row.phylogenetic_status != null && row.gap_upper_myr != null),
-    priority_bounded: upper && row.phylogenetic_status != null,
+    priority_bounded:
+      (upper && row.phylogenetic_status != null) || ($rangeRarity && row.range_incomplete === true),
+    priority_note: $rangeRarity ? rarityNote(row) : undefined,
     dnaLabel: row.dna_level,
     dnaStatus: dnaStatus(row.dna_level)
   }));
+
+  // Rows render after the stores change but before the refetch lands, so the
+  // note follows the store; stale rows are replaced on the next response.
+  function rarityNote(row: NonNullable<SpeciesPage['rows']>[number]): string | undefined {
+    if (row.range_cells == null) return 'No mapped range, so range rarity cannot be computed';
+    if (row.range_point_only && !$includePointOnly)
+      return 'Mapped from point records only; include point-only species to rank it';
+    if (row.range_incomplete && row.priority != null)
+      return 'Mapped range is undercounted (partial coverage or missing basins), so this is an upper bound';
+    return undefined;
+  }
 
   function params(blockIndex: number) {
     const current = get(weights);
@@ -86,6 +99,8 @@
       eez: (filters.eez ?? []).join(','),
       conservation_framework: (filters.conservation_framework ?? []).join(','),
       score: get(scoreMode),
+      range_rarity: String(get(rangeRarity)),
+      include_point_only: String(get(includePointOnly)),
       ...Object.fromEntries(Object.entries(current).map(([key, value]) => [key, String(value)]))
     });
   }
@@ -220,6 +235,8 @@
     const subscriptions = [
       weights,
       scoreMode,
+      rangeRarity,
+      includePointOnly,
       tableSearch,
       tableRedlist,
       tableDna,

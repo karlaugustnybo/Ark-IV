@@ -79,6 +79,7 @@ VALID_SORTS = {
     "unsequenced_myr": "gap_myr",
     "unsequenced_myr_upper": "gap_upper_myr",
     "edge2": "edge2_myr_median",
+    "range_cells": "range_cells",
     "priority": "priority",
 }
 # Median extinction probabilities of the pinned dated-complete-tree
@@ -98,6 +99,11 @@ EXTINCTION_PROBABILITY = {
 # `expected-loss-upper` uses `gap_upper_myr` instead: withheld species count as
 # unsequenced, and only species without a tree placement stay null.
 ScoreMode = Literal["buckets", "expected-loss", "expected-loss-upper"]
+# `range_rarity` divides any score mode by the species' global count of mapped
+# resolution-7 cells, so a species' table value equals its per-cell contribution
+# to the range-rarity cell aggregate. Species without a loaded range stay null,
+# as do point-only species (mapped only from IUCN points) unless
+# `include_point_only` is set: one point cell is a mapping method, not a range.
 VALID_DNA_FILTERS.add("goat_data_deficient")
 MAX_SEARCH_LENGTH = 120
 
@@ -325,6 +331,8 @@ async def species_page(
     eez: str = "",
     conservation_framework: str = "",
     score: ScoreMode = "buckets",
+    range_rarity: bool = False,
+    include_point_only: bool = False,
     coverage_profile: Literal["resident", "with-passage"] = "resident",
 ) -> SpeciesPage:
     if not all(
@@ -338,6 +346,10 @@ async def species_page(
     ):
         raise HTTPException(status_code=400, detail="Score products must fit finite numbers")
     pool = get_pool(state)
+    if range_rarity and not (
+        await pool.fetchrow("SELECT EXISTS (SELECT 1 FROM species_ranges) AS loaded")
+    )["loaded"]:
+        raise HTTPException(status_code=503, detail="Range rarity is unavailable")
     sort_key = sort if sort in VALID_SORTS else "priority"
     sort_sql = VALID_SORTS[sort_key]
     dna_tie_break_sql = ", dna_level_rank ASC" if sort_key in {"dna_level", "priority"} else ""
@@ -435,6 +447,8 @@ async def species_page(
         per_page,
         (page - 1) * per_page,
         score,
+        range_rarity,
+        include_point_only,
     ]
     rows = await pool.fetch(
         f"""
@@ -448,6 +462,13 @@ async def species_page(
                     THEN phylo.gap_myr END) AS gap_upper_myr,
                 phylo.edge2_myr_median, phylo.edge2_myr_p025, phylo.edge2_myr_p975,
                 phylo.phylo_sis_id, phylo.phylogenetic_status,
+                ranges.global_cell_count AS range_cells,
+                ranges.point_only AS range_point_only,
+                -- Undercounted denominators overstate rarity; unknown stays null.
+                CASE WHEN ranges.coverage_status <> 'complete'
+                        OR ranges.affected_by_missing_basins THEN true
+                    WHEN ranges.affected_by_missing_basins IS NULL THEN NULL
+                    ELSE false END AS range_incomplete,
                 COALESCE(species_name, '') AS species_name, COALESCE(family, '') AS family,
                 COALESCE(redlist_category, 'Not Assessed') AS redlist_category,
                 match_rank, metadata_status, spatial_redlist_category, iucn_assessment_latest,
@@ -474,6 +495,11 @@ async def species_page(
                     edge2_myr_p025, edge2_myr_p975, availability_reason AS phylogenetic_status
                 FROM species_phylogenetic_scores
             ) phylo ON phylo.phylo_sis_id = filtered_species.iucn_sis_id
+            LEFT JOIN (
+                SELECT iucn_sis_id AS range_sis_id, global_cell_count, coverage_status,
+                    affected_by_missing_basins, point_only
+                FROM species_ranges
+            ) ranges ON ranges.range_sis_id = filtered_species.iucn_sis_id
         )
         SELECT gbif_accepted_id, iucn_sis_id, iucn_assessment_id,
                gbif_taxon_id, goat_taxon_id,
@@ -482,10 +508,14 @@ async def species_page(
                gap_myr, gap_upper_myr, edge2_myr_median, edge2_myr_p025, edge2_myr_p975,
                CASE WHEN phylo_sis_id IS NULL THEN 'not_loaded' ELSE phylogenetic_status END
                    AS phylogenetic_status,
+               range_cells, range_incomplete, range_point_only,
                (CASE WHEN $23::text = 'buckets' THEN threat_score * dna_level_score
                    WHEN $23::text = 'expected-loss-upper' THEN extinction_probability * gap_upper_myr
                    WHEN gap_myr IS NULL OR phylogenetic_status IS NOT NULL THEN NULL
-                   ELSE extinction_probability * gap_myr END)::float AS priority
+                   ELSE extinction_probability * gap_myr END
+                / CASE WHEN NOT $24::boolean THEN 1
+                    WHEN range_point_only AND NOT $25::boolean THEN NULL
+                    ELSE range_cells END)::float AS priority
         FROM scored
         ORDER BY match_rank ASC,
                  CASE WHEN match_rank = 4 THEN GREATEST(

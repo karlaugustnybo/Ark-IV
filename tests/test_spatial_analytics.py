@@ -253,6 +253,51 @@ class SpatialAnalyticsTests(unittest.TestCase):
                 publish_spatial_analytics(args)
             self.assertEqual((args.output_root / 'current').resolve(), published)
 
+    def test_point_only_flags_and_rarity_sums_conserve_one_unit_per_species(self):
+        with tempfile.TemporaryDirectory() as tmp, duckdb.connect() as c:
+            root = Path(tmp)
+            cells = sorted(int(v, 16) for v in h3.grid_disk(h3.latlng_to_cell(55, 12, 7), 1))[:4]
+            lists = root / 'lists.parquet'
+            # 1: polygon, two cells. 2: point-only, one cell. 3: point plus unknown
+            # route. 4: no assessment bucket. 5: absent from species exports.
+            pq.write_table(pa.table({'h3_cell': pa.array(cells, type=pa.uint64()),
+                'species_ids': [[1, 2, 3, 4, 5], [1, 3], [], [3]]}), lists)
+            support = root / 'support.parquet'
+            pq.write_table(pa.table({'h3_index': pa.array([cells[0], cells[1], cells[0], cells[0], cells[3]], type=pa.uint64()),
+                'iucn_sis_id': [1, 1, 2, 3, 3], 'source_support': pa.array([1, 1, 2, 2, 8], type=pa.uint8())}), support)
+            species = root / 'species.parquet'
+            pq.write_table(pa.table({'gbif_accepted_id': ['1', '2', '3', '4'],
+                'redlist_category': ['Critically Endangered', 'Endangered', 'Least Concern', 'Extinct'],
+                'goat_data_deficient': [False] * 4, 'family_has_dna': [True] * 4,
+                'genus_has_dna': [True] * 4, 'has_dna_species_level': [False, True, False, False]}), species)
+            systems = root / 'systems.parquet'
+            pq.write_table(pa.table({'gbif_accepted_id': ['1', '2', '2'],
+                'system': ['Terrestrial', 'Terrestrial', 'Freshwater']}), systems)
+            result = build_spatial_analytics(c, [lists], root / 'out', profile='fast-fixture',
+                membership_generation='m', coverage_status='partial', support_paths=[support],
+                species=(species, systems))
+            ranges = {r['iucn_sis_id']: r['point_only'] for r in pq.read_table(root / 'out/species_ranges.parquet').to_pylist()}
+            self.assertEqual(ranges, {1: False, 2: True, 3: None, 4: None, 5: None})
+            self.assertEqual(result['rarity_species'], 3)
+            for resolution in (7, 3):
+                rows = pq.read_table(root / f'out/rarity_sums_res{resolution}.parquet').to_pylist()
+                totals = {}
+                for row in rows:
+                    key = (row['system'], row['threat'], row['dna'])
+                    rarity, point = totals.get(key, (0., 0.))
+                    totals[key] = (rarity + row['rarity'], point + row['point_only_rarity'])
+                expected = {('all', 'cr', 'sp'): (1., 0.), ('all', 'en', 'samp'): (0., 1.),
+                            ('all', 'lc', 'sp'): (1., 0.), ('Terrestrial', 'cr', 'sp'): (1., 0.),
+                            ('Terrestrial', 'en', 'samp'): (0., 1.), ('Freshwater', 'en', 'samp'): (0., 1.)}
+                self.assertEqual(totals.keys(), expected.keys())
+                for key, values in expected.items():
+                    for actual, wanted in zip(totals[key], values, strict=True):
+                        self.assertAlmostEqual(actual, wanted)
+            fine = {(r['h3_index'], r['system'], r['threat']): r['rarity']
+                    for r in pq.read_table(root / 'out/rarity_sums_res7.parquet').to_pylist()}
+            self.assertAlmostEqual(fine[(cells[0], 'all', 'cr')], .5)
+            self.assertAlmostEqual(fine[(cells[3], 'all', 'lc')], 1 / 3)
+
     def test_wrong_resolution_jurisdictions_and_nullable_scores(self):
         with tempfile.TemporaryDirectory() as tmp, duckdb.connect() as c:
             root = Path(tmp)

@@ -35,6 +35,13 @@ export type ScoreMode = NonNullable<
 
 export const dnaMeasure = writable<DnaMeasure>('branch');
 export const includeWithheld = writable(true);
+/**
+ * Table-only range-rarity weighting: the selected score ÷ the species' global
+ * count of mapped resolution-7 cells. Point-only ranges (mapped only from point
+ * records) undercount cells, so they stay unscored unless `includePointOnly`.
+ */
+export const rangeRarity = writable(false);
+export const includePointOnly = writable(false);
 export const scoreMode = derived([dnaMeasure, includeWithheld], ([measure, withheld]): ScoreMode =>
   measure === 'buckets' ? 'buckets' : withheld ? 'expected-loss-upper' : 'expected-loss'
 );

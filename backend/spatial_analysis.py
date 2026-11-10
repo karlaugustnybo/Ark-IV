@@ -44,6 +44,8 @@ class RangeDetails:
     stewardship: list[StewardshipRow] = field(default_factory=list)
     missing_basin_relationships: int | None = None
     affected_by_missing_basins: bool | None = None
+    # True when only point records supplied the mapped cells; null if unknown.
+    point_only: bool | None = None
 
 
 @dataclass

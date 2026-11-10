@@ -387,6 +387,7 @@ export interface components {
             stewardship?: components["schemas"]["StewardshipRow"][];
             missing_basin_relationships?: number | null;
             affected_by_missing_basins?: boolean | null;
+            point_only?: boolean | null;
         };
         /** ScenarioMetadata */
         ScenarioMetadata: {
@@ -464,6 +465,9 @@ export interface components {
             edge2_myr_p025?: number | null;
             edge2_myr_p975?: number | null;
             phylogenetic_status?: string | null;
+            range_cells?: number | null;
+            range_incomplete?: boolean | null;
+            range_point_only?: boolean | null;
         };
         /** SpeciesSuggestion */
         SpeciesSuggestion: {
@@ -855,6 +859,8 @@ export interface operations {
                 eez?: string;
                 conservation_framework?: string;
                 score?: "buckets" | "expected-loss" | "expected-loss-upper";
+                range_rarity?: boolean;
+                include_point_only?: boolean;
                 coverage_profile?: "resident" | "with-passage";
             };
             header?: never;

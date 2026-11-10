@@ -1,7 +1,13 @@
 <script lang="ts">
   import { Scale } from 'lucide-svelte';
   import WeightControls from './WeightControls.svelte';
-  import { dnaMeasure, includeWithheld, type DnaMeasure } from '$lib/stores/weights';
+  import {
+    dnaMeasure,
+    includePointOnly,
+    includeWithheld,
+    rangeRarity,
+    type DnaMeasure
+  } from '$lib/stores/weights';
 
   // The map always colours cells from bucket counts, so it keeps both weight
   // menus and explains that branch scoring only reaches the species table.
@@ -32,6 +38,12 @@
     'Withheld species are placed on the dated tree, but their gap cannot be stated exactly: ' +
     'their genome records could not be safely matched, or a sequenced relative is missing ' +
     'from the tree. Included, they are ranked at an upper bound that assumes they have no DNA.';
+  const rarityHelp =
+    'Divides the score by the number of mapped cells worldwide, so species confined to few ' +
+    'cells rank above widespread ones.';
+  const pointOnlyHelp =
+    'Some species are mapped only from point records, which cover few cells and make ' +
+    'their ranges look smaller than they are. Excluded, they stay unscored.';
 </script>
 
 <fieldset class={['scoring-controls', { 'is-map': map }]}>
@@ -56,12 +68,36 @@
         >
       </div>
     {/if}
+    {#if !map}
+      <div class="pill-group" role="group" aria-label="Range rarity">
+        <button
+          type="button"
+          class:active={$rangeRarity}
+          aria-pressed={$rangeRarity}
+          title={rarityHelp}
+          onclick={() => rangeRarity.update((value) => !value)}>Weight by range rarity</button
+        >
+        {#if $rangeRarity}
+          <button
+            type="button"
+            class:active={$includePointOnly}
+            aria-pressed={$includePointOnly}
+            title={pointOnlyHelp}
+            onclick={() => includePointOnly.update((value) => !value)}
+            >Include point-only species</button
+          >
+        {/if}
+      </div>
+    {/if}
   </div>
   <p class="formula">
     {#if buckets}IUCN weight × DNA bucket weight{:else}Expected history lost: EDGE2 extinction
       probability × unsequenced Myr.
       {#if $includeWithheld}Withheld species count at their upper bound (≤); species without a tree
         placement stay unscored.{:else}Species without a safe tree placement stay unscored.{/if}{/if}
+    {#if $rangeRarity && !map}Divided by mapped cells worldwide; species without a mapped range{$includePointOnly
+        ? ''
+        : ' or with point records only'} stay unscored.{/if}
   </p>
   {#if map && !buckets}
     <p class="formula map-note">

@@ -987,6 +987,38 @@ Existing scored rows can fall back to their stored gap in upper-bound mode;
 unavailable bounds remain null. A fair-share map layer additionally needs bundle
 delivery, controls and validation of the new per-cell category sums.
 
+The species table can optionally weight any score mode by range rarity:
+
+```text
+range_weighted(s) = score(s) / N_s
+```
+
+`N_s` is the species' global count of distinct mapped resolution-7 cells under
+the selected spatial profile, from the spatial analysis generation (cell count,
+not area; H3 cells are not equal-area). A species' value then equals its
+per-cell contribution to the `range_rarity` cell aggregate, so the table ranks
+which species dominate that budget locally. Viewport and jurisdiction filters
+select rows but never change `N_s`. Species without a mapped range have no
+value and sort last. When coverage is partial or HydroBASINS geometry is
+missing for the species, `N_s` is undercounted and the weighted value is an
+upper bound (`range_incomplete`). Point records add only their containing
+cell, so species mapped only from points can have very small `N_s` that reflect
+mapping method as well as range size. A species is point-only when its retained
+source support contains only the point route; any unknown route leaves the flag
+unknown, and generations without retained support have no flag. Point-only
+species stay unscored by default (`include_point_only=false`); species with an
+unknown flag are scored.
+
+Map colours are unchanged. For a later range-rarity map, the spatial analysis
+stage writes per-cell sums of `1/N_s` by system and threat/DNA bucket
+(`rarity_sums_res7`/`res3`), split into `rarity` and `point_only_rarity`. With
+editable weights, a cell's value is `Σ w_threat × w_dna × rarity` over the 30
+buckets, adding `point_only_rarity` when point-only species are included. Each
+scored species contributes one unit in total at each resolution; coarse cells
+sum their fine contributions rather than counting distinct species. These are
+analytical outputs; the served Arrow snapshot, fine aggregates and PMTiles do
+not carry them yet.
+
 Before recommending real sampling locations, compare rankings across defensible
 weight sets and DNA definitions, assess taxonomic coverage effects, and evaluate
 against independently chosen conservation/genomics objectives. Agree those

@@ -27,6 +27,8 @@ export type SpeciesTableRow = {
   bounded?: boolean;
   /** Priority ranks a withheld species by that upper bound. */
   priority_bounded?: boolean;
+  /** Why priority is bounded or missing when the phylogenetic status does not say. */
+  priority_note?: string;
   gap_myr?: number | null;
   edge2_myr_median?: number | null;
   edge2_myr_p025?: number | null;

@@ -92,6 +92,14 @@ generation, ED/EDGE components, marginal gap, evidence flags, availability and
 nearest-relative diagnostics. It does not replace categorical species scores.
 Dynamic rule/weight scenarios are served from checked private Parquet generations.
 
+`species_ranges` is an optional table keyed by SIS ID, loaded from the
+checksum-verified `species_ranges` output of the configured spatial analysis
+generation. It holds the global distinct resolution-7 mapped cell count, mapped
+area, coverage status, missing-basin flag and nullable `point_only` flag. The
+species table's `range_rarity=true` divides the selected score by that count; it
+returns 503 when no ranges are loaded, and species without a range row keep a
+null score. Point-only species also stay null unless `include_point_only=true`.
+
 Range/stewardship, retained polygon/point/basin support and tree-independent DNA
 generations are separate optional Parquet products. Their paginated/selected
 detail endpoints return 503 when the configured product is unavailable. See
