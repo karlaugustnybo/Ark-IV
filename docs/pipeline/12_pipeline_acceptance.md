@@ -33,7 +33,8 @@ with SHA-256 verification and reused the completed geometry and fine partitions,
 but `serving_tiles record` crashed with exit code 139 inside `global-prepare`.
 The exact native cause is not established; the cgroup reported no OOM kills.
 The continuation retained `scoring-full-candidate-interrupted:v1` (20,089,487,360
-bytes) in the existing private storage project. Local private diagnostics include
+bytes) in the existing private storage project. It was deleted on 10 November
+2026, after the 25 October `scoring-full-candidate-final:v0` superseded it. Local private diagnostics include
 `fullrun/continuation-status.json`, `continuation-retention.json` and
 `continuation-build.log`. Both owned workers are confirmed stopped and the
 monitor schedule is disabled. Maximum lifetime compute reservations total

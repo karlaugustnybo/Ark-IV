@@ -1163,3 +1163,198 @@ is a plausible but unproven lever. No GPU H3 polyfill exists, so any accelerator
 must first reproduce the current closed any-touch membership exactly on the
 agreed fixtures; the CPU path remains the authority, and results compete with the
 existing multi-process and compact-hierarchy options rather than assumed faster.
+
+## 8. Long-horizon research and engineering problems
+
+These are hard problems: some need a conceptual insight, others are long and
+laborious. Each could change what the map means or how cheaply it can be
+rebuilt. They are proposals, not authorization to acquire data, run global
+builds or change default scores. Earlier P0 validation work still comes first.
+Suggested order: a unified sequencing objective, historical backtesting, then
+browser-side score aggregation. Defer area of habitat and full uncertainty
+propagation until the first three show whether the investment matters.
+
+### Define a unified expected-loss sequencing objective
+
+**Priority:** P1 · **Status:** Investigation
+
+The bucket score multiplies two heuristic ladders, and marginal gaps are not
+additive: on the local generation they sum to 4.5× the uncovered branch union.
+Fair shares fix the aggregation but are attributions, not gains. A single
+objective could replace both:
+
+```text
+loss(S) = Σ_b L_b · P(all descendants of b extinct) · 1[no descendant of b in R ∪ S]
+```
+
+`L_b` is the length of branch `b`, `R` the represented set, and `S` a candidate
+sequencing set. Under independent per-species extinction probabilities,
+`P(all descendants extinct)` is a product over the clade, and the reduction
+`loss(∅) − loss(S)` is monotone submodular in `S`. Lazy greedy selection then
+gives the standard (1 − 1/e) approximation guarantee, so the output is an ordered "sequence these
+next" list that counts shared stems once. A cell variant treats a field visit as
+sampling each species in the cell with some probability, which makes it a
+budgeted coverage problem. That subsumes the phylogenetic variant of
+[the complementarity portfolio mode](#add-a-complementarity-portfolio-mode).
+
+Open questions: whether independence of extinction is acceptable, how to treat
+withheld species (upper bounds or distributions, see below), and what
+"represented" means under the website DNA rule. Start with a written spec and a
+small tree fixture that shows where the objective disagrees with the current
+ladder and with expected-loss rankings. Biology review should precede any
+default change.
+
+### Backtest scores against historical outcomes
+
+**Priority:** P1 · **Status:** Investigation
+
+The robustness diagnostic measures stability, not correctness, and
+[§18 of the methodology](../methodology.md#18-validation-and-scientific-acceptance)
+notes the lack of an independent objective. History supplies one. Reconstruct
+Red List, GoaT/INSDC and taxonomy state as of a past date (for example 2015),
+score species and cells with each candidate specification, and compare with
+later outcomes:
+
+- uplisting or downlisting, extinction and possible-extinction flags;
+- species that remained unsequenced versus those sequenced since;
+- cells whose threatened or unrepresented species changed most.
+
+This is the only proposed route to evidence that one weighting is *better*
+than another. The cost lies in recovering historical source versions and
+period-correct taxonomy without leaking later knowledge into the baseline.
+Treat outcomes as noisy proxies, not ground truth: listing changes also reflect
+assessment effort, and sequencing reflects funding and access. Requires
+authorization for any historical source acquisition.
+
+### Add spatial null models for hotspot significance
+
+**Priority:** P2 · **Status:** Proposed
+
+Cell surfaces are dominated by richness: summed EDGE2 agrees with the baseline
+about as well as plain threatened-species counts do (top-5% Jaccard 0.80 versus
+0.78). The scientifically interesting cells score high *relative to what their
+richness and range overlap predict*. Randomize range placement while
+preserving range size, shape and realm (spreading-dye or rotation nulls
+constrained by land/sea and biome boundaries), recompute scores, and report a
+per-cell standardized effect size or permutation quantile as a separate
+surface. Difficulties: nulls that respect coastlines and realm semantics, and
+the cost of thousands of global permutations. Prototype on one region and one
+class at resolution 3 first.
+
+### Replace withheld-species bounds with gap distributions
+
+**Priority:** P2 · **Status:** Investigation
+
+In the 25 October generation, 41% of mapped species had no usable scored gap
+and receive upper bounds at best. Taxonomy-constrained random placement onto
+the dated tree (in the style of TACT), combined with a model of how likely an
+unlinked species is to actually be represented, would give a distribution of
+`gap_myr` per species. Expected-loss rankings could then carry intervals
+instead of ≤ bounds, and the unified objective above could use expectations.
+A larger, separate research programme is dated trees for clades beyond
+mammals: Open Tree supplies topology without branch lengths, so this needs
+chronogram synthesis or dating with explicit uncertainty. Keep this separate
+from
+[Compute Ark-IV EDGE-style scores from a dated global tree](#compute-ark-iv-edge-style-scores-from-a-dated-global-tree)
+until the placement model is validated.
+
+### Model taxonomy as probabilistic concept alignment
+
+**Priority:** P2 · **Status:** Investigation
+
+Matching currently uses names and identifiers behind agreement and conflict
+guards. The underlying problem is taxon *concepts*: splits, lumps and homonyms
+across IUCN, NCBI, GoaT, OTT and COL. Frame the matching as entity resolution that
+outputs a calibrated match probability. Calibrate on the expert-reviewed
+stratified sample already required by
+[Validate taxonomy transfer, DNA evidence, and priority weights](#validate-taxonomy-transfer-dna-evidence-and-priority-weights).
+Taxonomic uncertainty could then propagate into scores instead of acting only
+as a hard gate. Building the gold set is the laborious part; the model and its
+calibration need the insight. Never transfer evidence silently on probability
+alone: thresholds and their consequences remain explicit, reviewed choices.
+
+### Refine ranges to area of habitat
+
+**Priority:** P2 · **Status:** Proposed
+
+Expert range polygons overstate occupancy. Area of habitat (AOH; Brooks et al.
+2019) clips each range to the species' recorded habitat types and elevation
+limits using land-cover and elevation rasters. Doing this for more than 100,000
+species at resolution 7 means crosswalking IUCN habitat codes to land-cover
+classes, versioning the rasters and handling species without habitat
+preferences explicitly. That makes it a large pipeline. In return, "potential
+range richness" moves closer to occupancy. It addresses the commission-error
+side of
+[Show occupancy and knowledge limits in the map](#show-occupancy-and-knowledge-limits-in-the-map).
+Serve AOH as a separate spatial profile beside raw range membership, never as a
+silent replacement, and validate it against point records where they exist.
+
+### Measure planar versus geodesic edge semantics
+
+**Priority:** P2 · **Status:** Investigation
+
+Geometry validation, clipping and area calculations operate in planar
+longitude/latitude, while H3 cell edges are great-circle arcs. Near the poles
+and along long polygon edges, the two interpretations of "touches" can diverge
+at resolution 7. The size of this effect has not been measured. First build one
+fixture of long-edged and high-latitude polygons and compare membership under
+both semantics. Only if the difference is material, decide which edge
+interpretation matches the source products, then make exact predicates robust
+and fast. Coordinate this with the any-touch calibration under
+[Validate H3 aggregation assumptions](#validate-h3-aggregation-assumptions).
+
+### Propagate uncertainty end to end
+
+**Priority:** P3 · **Status:** Investigation
+
+Uncertainty enters from several sources: taxonomic match probability, range
+error, extinction probability (GE draws), phylogenetic uncertainty (tree
+samples) and DNA evidence state. Propagating these jointly, including their correlations, to
+rank intervals for cells and species requires Monte Carlo over the whole
+scoring path. That is very costly at global scale and depends on the
+probabilistic inputs above existing first. It is the full form of "keep
+uncertainty visible". Until then, the robustness diagnostic and the provenance
+surfaces remain the practical substitutes.
+
+### Aggregate arbitrary species scores in the browser
+
+**Priority:** P2 · **Status:** Proposed
+
+Cells serve bucket joint counts, so expected-loss, fair-share and other
+species-level scores cannot reach the map. Every *additive* species score is a
+sparse matrix product, `cell_scores = A · s`, where `A` is the cell × species
+incidence matrix of the selected system. Ship a compressed `A` at resolution 3
+(delta-encoded species identifiers or per-cell bitmaps), compute `A · s` with
+WebGPU or WASM, and recolour instantly when the user changes the score or
+weights. Non-additive objectives such as branch unions still need the tree and
+stay server-side. Open problems: payload size within map budgets, compression,
+keeping complete viewport generations and cancellation intact, and whether the
+derived incidence matrix falls within the publication policy. Measure the
+matrix's nonzero count and compressed size on the local generation before
+committing.
+
+### Rebuild incrementally at species granularity
+
+**Priority:** P2 · **Status:** Investigation
+
+A new Red List or GoaT version changes some species and leaves most unchanged,
+yet a release currently implies a global rebuild. A content-addressed
+dependency graph at species × stage granularity could rebuild only the
+affected memberships, aggregates, serving tables and tiles, while preserving
+receipts, lineage and compatible checkpoints. Making it deterministic and
+provenance-correct is the hard part: aggregates must equal a clean full build
+exactly, and receipts must record which species were recomputed. Prove
+equivalence on fixtures and on a full-build comparison before trusting it.
+The payoff is that releases stop being rare, separately authorized events. This
+complements
+[Investigate accelerator support for the spatial coverage stage](#investigate-accelerator-support-for-the-spatial-coverage-stage).
+
+### Track hotspot change across source versions
+
+**Priority:** P3 · **Status:** Proposed
+
+With archived source versions and incremental builds, serve how scores and
+hotspots change between Red List and GoaT versions: cells gaining or losing
+priority, and species changing category or representation. This is the
+product-facing counterpart to historical backtesting. Separate genuine change
+from reassessment effort and taxonomic revision, which also move scores.
