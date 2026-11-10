@@ -112,7 +112,11 @@ of these:
   excluded taxon appears. A failed invariant stops the build. Nothing falls back
   silently.
 - **Deterministic.** The same inputs, code and configuration give identical
-  bytes, so a hash comparison is a valid equality check.
+  bytes, so a hash comparison is a valid equality check. Outputs do not depend
+  on worker count, thread count or batch size; a test builds the synthetic world
+  with different values of each and compares hashes. OS and CPU architecture
+  are part of an output's identity, because bitwise-equal geometry results
+  across arm64 and x86-64 are not shown.
 
 Checks are designed to be cheap: invariants are computed while writing, from
 data already in memory, and the expensive comparisons run in tests and gates,
@@ -185,6 +189,7 @@ These guide the open choices. They are not implementation rules.
   they write, so readers do not re-scan.
 - **Everything is instrumented.** Every stage reports its phases, work counts
   and resource use.
+- **Use the cores you pay for.** See [CPU utilization](#cpu-utilization).
 
 ## Architecture
 
@@ -200,14 +205,13 @@ This should replace today's per-stage receipt checks, checkpoint logic,
 generation compatibility checks and the special handling of optional
 `--phylogenetic`, `--dna-evidence` and `--spatial-analytics` flags.
 
-**Open.** How code is fingerprinted (whole package, per module, explicit
-versions). The partition scheme. Whether the graph is in-house or a small
-existing library; the earlier sketch assumed a few hundred lines in-house with
-no heavy orchestrator. How staleness is explained to a user.
+**Decided in [identity and partitions](redesign_identity_partitions.md):** keys
+of stage, code, environment, declared settings and input content hashes, with
+code fingerprinted as each stage's import closure; per-unit reuse through
+content-addressed packs; staleness explained as a diff of stored key preimages.
 
-**Before implementing:** design the identity scheme and the partition model
-first. Everything else stores data under them, so changing them later
-invalidates every stored artifact.
+**Open.** Whether the graph is in-house or a small existing library; the earlier
+sketch assumed a few hundred lines in-house with no heavy orchestrator.
 
 ### 2. Profiles
 
@@ -253,7 +257,7 @@ which settings are part of an output's identity.
 | Tier | Holds | Read by |
 | --- | --- | --- |
 | Source | The download exactly as received, immutable, with version, checksum and citation | Rebuilds, audits |
-| Full tables | Every field the source provides, cleaned and keyed by ARK ID (and cell, where spatial), in a columnar format | Stages, notebooks, new features |
+| Full tables | Every field the source provides, cleaned and keyed by source ID (and cell, where spatial), with ARK IDs attached through the crosswalk, in a columnar format | Stages, notebooks, new features |
 | Serving | Only the columns the map and API use | The website |
 
 A columnar format means an unused column costs storage, never compute. A new
@@ -295,6 +299,10 @@ writing any adapter. If the contract fits both, it will fit the rest.
 **Decided.**
 
 - One ARK species ID is the only identifier downstream of identity resolution.
+  Per-source work beside it, such as range covers and the GBIF table, stays
+  keyed by source ID (`iucn_sis:<id>`, GBIF taxon key) permanently. ARK IDs are
+  applied at matrix assembly, so taxonomy releases, splits and lumps never
+  invalidate a cover.
 - Source identifiers (IUCN SIS, NCBI, GoaT, OTT, COL, GBIF) stay in their own
   namespaces. The SIS-valued `gbif_accepted_id` alias is retired.
 - The crosswalk is stored as edges between ARK IDs and source IDs. The edges can
@@ -348,9 +356,18 @@ so reductions such as "polygon only" or "breeding season" are filters rather
 than separate rebuilds. Resolution 3 is a species union of resolution-7
 membership, not a sum.
 
-**Open.** Storage layout and encoding, whether both species-major and
-cell-major forms are kept, how the matrix is partitioned, and whether it fits
-in memory or must stream.
+This holds for the rows that are covered. Today's kernel drops ineligible rows
+(by presence, origin and seasonality under the profile) before coverage, and
+the redesign keeps that. Covering every row so the filter moves to assembly is
+new compute and a separate decision; the unit keys support both.
+
+**Decided in [identity and partitions](redesign_identity_partitions.md):**
+resolution 7 is cell-major, partitioned by H3 parent cell (base cell first),
+streamed one partition at a time; the per-species covers are the species-major
+form; resolution 3 is one in-memory artifact.
+
+**Open.** Encoding details and the final partition resolution, after the
+nonzero measurement below.
 
 **Before implementing:** measure the number of nonzeros at resolutions 7 and 3
 first (step 1 of the [speed experiments](#speed-plan)). It decides memory,
@@ -498,9 +515,13 @@ A first budget for the persistent store:
 | Current and previous serving generations | ~2 × 22 GB |
 | Review decisions, manifests, receipts | small |
 
-**Open.** How artifact identity maps onto store catalogs, the pull command, the
-retention policy beyond "current and previous", and how resumable checkpoints
-for an unfinished run are handled.
+**Decided in [identity and partitions](redesign_identity_partitions.md):**
+records map keys to content hashes, build manifests list records over the
+existing `file-<sha256>` blobs, and a partial unit index is the checkpoint of
+an unfinished run.
+
+**Open.** The pull command and the retention policy beyond "current and
+previous".
 
 **Before implementing:** check the budget against measured sizes of coverage
 covers and the GBIF table. If they don't fit in 200 GB alongside sources, the
@@ -666,6 +687,30 @@ implementation.
 
 If step 2 does not cut spatial analytics by at least an order of magnitude,
 revisit the design before restructuring anything else.
+
+### CPU utilization
+
+Today's spatial analytics ran at 1–2 cores on a larger sandbox. Where work can
+be parallel, the target is close to 100% use of the sandbox's cores for the
+length of that phase.
+
+- **Every phase reports its utilization** (CPU time ÷ wall time × cores) from
+  the existing resource samples. A heavy phase that leaves cores idle is a
+  finding to fix or explain, the same as a slow one.
+- **Work units are sized for balance, not storage.** Storage partitions follow
+  the identity note, but memberships are heavily skewed: base cell 52 alone
+  holds about 801 million. Parallel work splits hot partitions (finer H3
+  parents, or species ranges) so no single task sets the wall time, and merges
+  the results deterministically.
+- **Parallelism never changes output bytes** (see [Correctness](#correctness)).
+- **Memory bounds the worker count.** Size workers to fit the container limit
+  with headroom; spilling or swapping usually costs more than fewer workers.
+  Do not oversubscribe: native libraries with their own thread pools (DuckDB,
+  Polars, BLAS) get explicit thread counts so total threads match cores.
+- **When it does not make sense:** phases bound by I/O or network (cloud
+  upload and restore), steps that finish in seconds, and the 1–2-core local
+  checks. There, overlap work with transfer where it is simple, and otherwise
+  accept the idle cores.
 
 ## Technology
 
