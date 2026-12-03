@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ark_pipeline.builders.species_metadata import build_global_species
 from ark_pipeline.cli.sources_acquire import load_manifest
-from ark_pipeline.cli.spatial_pairs import resolve_input
+from ark_pipeline.cli.spatial_sources import resolve_input
 from ark_pipeline.runtime.metadata_publication import source_registration_guard
 from ark_pipeline.runtime.progress import tracked_stage
 from ark_pipeline.runtime.provenance import sha256
@@ -23,19 +23,19 @@ def source_file(
     source = manifest.get("sources", {}).get(source_id)
     if source is not None:
         if source.get("validation_status") != "passed":
-            raise ValueError(f"{source_id} is not validated; run just download")
+            raise ValueError(f"{source_id} is not validated; run just sources-update")
         records = [item for item in source.get("files", []) if item["logical_name"] == logical_name]
         if len(records) != 1:
             raise ValueError(f"{source_id} must register exactly one {logical_name}")
         record = records[0]
         path = resolve_input(root, record["path"])
         if not path.is_file() or path.stat().st_size != record["bytes"]:
-            raise ValueError(f"{source_id}/{logical_name} is missing or changed; run just download")
+            raise ValueError(f"{source_id}/{logical_name} is missing or changed; run just sources-update")
         if sha256(path) != record["sha256"]:
-            raise ValueError(f"{source_id}/{logical_name} checksum changed; run just download")
+            raise ValueError(f"{source_id}/{logical_name} checksum changed; run just sources-update")
         return path
     if not fallback.is_file():
-        raise ValueError(f"missing {source_id}/{logical_name}; run just download")
+        raise ValueError(f"missing {source_id}/{logical_name}; run just sources-update")
     return fallback
 
 
@@ -82,14 +82,14 @@ def validate_crosswalk_sources(crosswalk: Path, manifest: dict) -> None:
         raise ValueError(
             "crosswalk is stale for "
             + ", ".join(stale)
-            + "; rebuild/review it before global-prepare"
+            + "; rebuild/review it before building serving data"
         )
 
 
 @tracked_stage("metadata")
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", type=Path, default=Path(os.environ.get("SPATIAL_PROFILE", "config/spatial_semantics_iucn_richness_v3.toml")))
+    parser.add_argument("--profile", type=Path, default=Path(os.environ.get("SPATIAL_PROFILE", "config/profiles/richness-v3.toml")))
     parser.add_argument("--build-passage", action="store_true", default=os.environ.get("GLOBAL_SPECIES_PASSAGE", "").lower() == "true",
                         help="Build the separate coarse passage range supplement from registered sources.")
     parser.add_argument("--root", type=Path, required=True)
@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         h3 = args.h3_root / "h3_res3_species_global_merged.parquet"
         if not h3.is_file():
             raise ValueError(
-                "res3 serving lists are missing; run just spatial and configure GLOBAL_H3_ROOT"
+                "res3 serving lists are missing; run just data-build, which exports them from the matrix"
             )
         gbif = optional_file("GLOBAL_GBIF_SPECIES_PATH", root / "gbif_backbone_species.tsv")
         edge = optional_file(

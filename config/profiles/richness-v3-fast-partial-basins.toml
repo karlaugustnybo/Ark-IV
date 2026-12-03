@@ -1,0 +1,11 @@
+# Opt-in approximate coverage with retained, audited missing-basin relationships.
+# The benchmark fixture and the global build use this profile.
+extends = "richness-v3-fast"
+description = "Fast richness v3 that excludes, with an audit, basin relationships whose geometry is missing."
+
+[spatial]
+profile_id = "iucn-richness-fast-v3-partial-basins"
+
+[spatial.hydrobasin_coverage]
+# Preserve omissions explicitly; this profile does not repair missing geometry.
+missing_geometry_policy = "exclude-with-audit"

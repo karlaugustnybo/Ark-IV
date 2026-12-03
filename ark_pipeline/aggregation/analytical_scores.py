@@ -41,16 +41,16 @@ def aggregate_scores(connection, membership_paths: list[Path], species_scores: P
         SELECT {'' if canonical else 'DISTINCT'} h3_cell::UBIGINT AS h3_index,
             unnest(species_ids)::VARCHAR AS iucn_sis_id
         FROM read_parquet({source}, hive_partitioning=false)""")
-    if not canonical and connection.execute('SELECT count(*) FROM scenario_memberships WHERE ((h3_index >> 52) & 15) != ? OR h3_index IS NULL OR iucn_sis_id IS NULL', [resolution]).fetchone()[0]:
+    if not canonical and connection.execute('SELECT count(*) FROM scenario_memberships WHERE ((h3_index >> 52) & 15) != ? OR h3_index IS NULL OR iucn_sis_id IS NULL', [resolution]).fetchall()[0][0]:
         raise ValueError('Membership resolution/identity mismatch')
     connection.execute(f'CREATE OR REPLACE TEMP VIEW scenario_scores AS SELECT * FROM read_parquet({sql_path(species_scores)})')
-    if connection.execute('''SELECT count(*) FROM (SELECT iucn_sis_id FROM scenario_scores GROUP BY 1 HAVING count(*)>1)''').fetchone()[0]:
+    if connection.execute('''SELECT count(*) FROM (SELECT iucn_sis_id FROM scenario_scores GROUP BY 1 HAVING count(*)>1)''').fetchall()[0][0]:
         raise ValueError('Duplicate species scores')
-    if connection.execute('SELECT count(*) FROM scenario_scores WHERE priority < 0 OR NOT isfinite(priority)').fetchone()[0]:
+    if connection.execute('SELECT count(*) FROM scenario_scores WHERE priority < 0 OR NOT isfinite(priority)').fetchall()[0][0]:
         raise ValueError('Scores must be finite and nonnegative or null')
     columns = {row[0] for row in connection.execute('DESCRIBE scenario_scores').fetchall()}
     shares = {'gap_share_upper_myr', 'redlist_category'} <= columns
-    if shares and connection.execute('SELECT count(*) FROM scenario_scores WHERE gap_share_upper_myr < 0 OR NOT isfinite(gap_share_upper_myr)').fetchone()[0]:
+    if shares and connection.execute('SELECT count(*) FROM scenario_scores WHERE gap_share_upper_myr < 0 OR NOT isfinite(gap_share_upper_myr)').fetchall()[0][0]:
         raise ValueError('Fair shares must be finite and nonnegative or null')
     share_sql = ''.join(
         f",\n            coalesce(sum(s.gap_share_upper_myr) FILTER(WHERE s.redlist_category = '{code}'), 0)::DOUBLE AS share_upper_{code.lower()}_myr"
@@ -72,7 +72,7 @@ def aggregate_scores(connection, membership_paths: list[Path], species_scores: P
             FROM scenario_memberships m LEFT JOIN scenario_scores s USING(iucn_sis_id)
             GROUP BY m.h3_index ORDER BY m.h3_index)
             TO {sql_path(temporary)} (FORMAT PARQUET, COMPRESSION ZSTD)""")
-        if connection.execute('SELECT count(*) FROM read_parquet(?) WHERE NOT isfinite(priority)', [str(temporary)]).fetchone()[0]:
+        if connection.execute('SELECT count(*) FROM read_parquet(?) WHERE NOT isfinite(priority)', [str(temporary)]).fetchall()[0][0]:
             raise ValueError('Cell priority overflows')
         temporary.replace(output)
     finally:

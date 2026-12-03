@@ -217,8 +217,8 @@ assessment scope keyed by `iucn_sis_id` and `iucn_assessment_id`.
 
 ## Rebuilding
 
-`just data-build` and `just data-update` now refresh matches automatically from
-the registered IUCN taxonomy/assessments, GoaT export and NCBI taxdump. They use
+`just data-build` and `just data-update` refresh matches automatically from
+the selected IUCN taxonomy/assessments, GoaT export and NCBI taxdump. They use
 the deterministic rules above, restrict GoaT candidates to species rank, and
 retain ambiguous or unsupported links with null accepted IDs. They do not
 reuse older cached GBIF or supplemental lineage evidence. This automatic

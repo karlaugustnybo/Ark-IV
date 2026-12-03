@@ -60,7 +60,7 @@ def prepared_exports(root, *, expanded=False, empty=False):
             false AS has_ebp_criteria_evidence FROM read_parquet(?)""", [str(recorded.species)])
         connection.execute('CREATE OR REPLACE TABLE SpecSystems AS SELECT * FROM read_parquet(?)', [str(recorded.species_systems)])
         connection.execute("""CREATE OR REPLACE TABLE H3Res3Species AS SELECT lower(to_hex(h3_cell)) AS h3_index,
-            list_transform(species_ids, value -> cast(value AS VARCHAR)) AS gbif_ids FROM read_parquet(?)""",
+            list_transform(species_ids, lambda value: cast(value AS VARCHAR)) AS gbif_ids FROM read_parquet(?)""",
             [str(recorded.h3_root / 'h3_res3_species_global_merged.parquet')])
         if empty:
             connection.execute('UPDATE H3Res3Species SET gbif_ids=[]')
@@ -211,7 +211,7 @@ class ServingExportCoherenceTests(unittest.TestCase):
     def test_coarse_recomputation_covers_dna_nulls_and_all_ecosystems(self):
         for field, value in (('has_dna_species_level', True), ('genus_has_dna', False),
                              ('family_has_dna', False), ('goat_data_deficient', True),
-                             ('family_has_dna', None), ('system', 'Freshwater'), ('system', 'Marine')):
+                             ('goat_data_deficient', None), ('system', 'Freshwater'), ('system', 'Marine')):
             with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
                 root = Path(temporary)
                 _, recorded, _ = prepared_exports(root)

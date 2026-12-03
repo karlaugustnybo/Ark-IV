@@ -81,6 +81,8 @@ def dna_weight_sql(
         [
             "CASE",
             f"  WHEN {gdd_col} THEN {DNA_WEIGHTS['gdd']}",
+            # Own qualifying evidence is sampled, whatever the lineage flags say.
+            f"  WHEN {gdd_col} = false AND {species_col} THEN {DNA_WEIGHTS['samp']}",
             f"  WHEN {gdd_col} = false AND NOT {family_col} THEN {DNA_WEIGHTS['fam']}",
             f"  WHEN {gdd_col} = false AND {family_col} IS DISTINCT FROM false AND NOT {genus_col} THEN {DNA_WEIGHTS['gen']}",
             f"  WHEN {gdd_col} = false AND {family_col} IS DISTINCT FROM false AND {genus_col} IS DISTINCT FROM false AND NOT {species_col} THEN {DNA_WEIGHTS['sp']}",

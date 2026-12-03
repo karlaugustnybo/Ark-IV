@@ -337,7 +337,7 @@ def main() -> None:
         del supplement
         count, unique_ids = con.execute(
             'SELECT count(*), count(DISTINCT ncbi_taxid) FROM raw_provenance_supplement'
-        ).fetchone()
+        ).fetchall()[0]
         if count != unique_ids:
             raise ValueError('Duplicate GoaT raw provenance identifiers')
         supplement_reconciliation = dict(con.execute("""
@@ -1359,17 +1359,17 @@ def main() -> None:
         ORDER BY match_status, confidence_tier, match_method, reviewer
         """
     ).fetchall()
-    total = con.execute("SELECT count(*) FROM crosswalk").fetchone()[0]
+    total = con.execute("SELECT count(*) FROM crosswalk").fetchall()[0][0]
     matched = con.execute(
         "SELECT count(*) FROM crosswalk WHERE match_status = 'MATCHED'"
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     duplicate_sis = con.execute(
         """
         SELECT count(*) FROM (
             SELECT iucn_sis_id FROM crosswalk GROUP BY 1 HAVING count(*) <> 1
         )
         """
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     invalid_taxids = con.execute(
         """
         SELECT count(*)
@@ -1377,7 +1377,7 @@ def main() -> None:
         LEFT JOIN goat g ON g.ncbi_taxid = c.matched_ncbi_species_taxid
         WHERE c.match_status = 'MATCHED' AND g.ncbi_taxid IS NULL
         """
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     many_to_one_taxids, many_to_one_rows = con.execute(
         """
         SELECT
@@ -1386,13 +1386,13 @@ def main() -> None:
         FROM crosswalk
         WHERE taxonomic_concept_relation = 'IUCN_SPLIT_OR_NCBI_LUMP'
         """
-    ).fetchone()
+    ).fetchall()[0]
     safe_trait_rows = con.execute(
         """
         SELECT count(*) FROM crosswalk
         WHERE safe_for_automatic_species_trait_transfer
         """
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     rejected_homonyms = con.execute(
         """
         SELECT count(*)
@@ -1404,7 +1404,7 @@ def main() -> None:
           AND lineage_agreements = 1
           AND raw_lineage_conflicts = 4
         """
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     sis_bridge_rows, sis_confirmed_rows = con.execute(
         """
         SELECT
@@ -1417,7 +1417,7 @@ def main() -> None:
                   AND match_method <> 'GOAT_REDLIST_SIS_PROVENANCE')
         FROM crosswalk
         """
-    ).fetchone()
+    ).fetchall()[0]
     goat_redlist_rows, goat_redlist_agree_rows = con.execute(
         """
         SELECT
@@ -1425,7 +1425,7 @@ def main() -> None:
             count(*) FILTER (WHERE goat_redlist_category_agrees)
         FROM crosswalk
         """
-    ).fetchone()
+    ).fetchall()[0]
 
     stage("Calculating checksums and build manifest")
     manifest = {
@@ -1537,8 +1537,8 @@ Generated: {manifest["generated_at_utc"]}
 - Unique links corroborated by GoaT redlist SIS provenance: {sis_confirmed_rows:,}
 - Accepted rows carrying GoaT's own redlist status: {goat_redlist_rows:,}
 - GoaT-native statuses agreeing with the IUCN category: {goat_redlist_agree_rows:,}
-- No plausible GoaT/NCBI candidate: {manifest["counts"]["unmatched"] - con.execute("SELECT count(*) FROM crosswalk WHERE match_status = 'REVIEW_UNRESOLVED'").fetchone()[0]:,}
-- Candidate retained but unresolved: {con.execute("SELECT count(*) FROM crosswalk WHERE match_status = 'REVIEW_UNRESOLVED'").fetchone()[0]:,}
+- No plausible GoaT/NCBI candidate: {manifest["counts"]["unmatched"] - con.execute("SELECT count(*) FROM crosswalk WHERE match_status = 'REVIEW_UNRESOLVED'").fetchall()[0][0]:,}
+- Candidate retained but unresolved: {con.execute("SELECT count(*) FROM crosswalk WHERE match_status = 'REVIEW_UNRESOLVED'").fetchall()[0][0]:,}
 - Deep-lineage homonyms rejected: {rejected_homonyms:,}
 - NCBI TaxIDs representing multiple IUCN species concepts: {many_to_one_taxids:,} TaxIDs / {many_to_one_rows:,} IUCN rows
 - Matches safe for automatic species-level trait transfer: {safe_trait_rows:,}

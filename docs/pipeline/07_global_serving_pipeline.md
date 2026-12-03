@@ -12,21 +12,22 @@ Structural H3 validation can run before the final taxonomy crosswalk exists;
 lossless species joins require that crosswalk and matching registered source
 versions. The [pipeline guide](01_data_pipeline.md) describes the sequence.
 
-`just spatial` or `just data-aggregate` produces compatible lists. Select the
-reported `serving/current` generation with `GLOBAL_H3_ROOT`, then prepare metadata,
-coarse products and fine aggregates through `just global-prepare`. `just data-prepare`
-coordinates aggregation and this handoff after pair generation. Its `--dry-run`
+`serving_prepare` (`just data-prepare`) now builds from sources through the
+graph command `ark build production`: covers, the matrix and its list export
+feed the builders below as keyed stages, and `--tiles` adds the serving tiles.
+A failed run resumes at the first unfinished stage. The membership generation
+the builders read is the graph's own list export,
+`GLOBAL_PREVIEW_ROOT/spatial/serving/current`. `just data-prepare --dry-run`
 prints paths/commands **without validating sources**. A real preparation may run
 boundary acquisition; it is not a data-free verification command.
 
 On main, `--tiles`/`just data-tiles` continues through the managed **static** PMTiles
 builder, which publishes archive/metadata under `GLOBAL_PREVIEW_ROOT/tiles/current`.
-It does not supply the future managed `serving.json` launcher. Main's
-`just global-db-load` reads `data/global/exports`; `just global-start` uses the
-configured PostgreSQL database, `data/global/tiles` coarse products,
-`GLOBAL_H3_ROOT/res7_merged_parts` and `GLOBAL_PREVIEW_ROOT/res7_aggregates`.
-Keep those paths from one compatible preparation and load its matching exports.
-No database load, global build or server startup was run to write this guide.
+It does not supply the future managed `serving.json` launcher. `just global-start`
+opens the serving exports in an in-process DuckDB store and uses the
+coarse products, `GLOBAL_PREVIEW_ROOT/spatial/serving/current/res7_merged_parts`
+and the fine metric partitions recorded in `prepared-inputs.json`. Keep those paths from one compatible
+preparation. No global build or server startup was run to write this guide.
 
 The existing browser can use the coarse Arrow snapshot and dynamic fine endpoint
 `/api/tiles/res7/{z}/{x}/{y}`. Static archive generation and dynamic browser delivery
@@ -62,12 +63,11 @@ branch. Validate their assembled producers/consumers before integration.
 - Publication validates inputs, receipts and outputs before advancing `tiles/current`.
   A failed build leaves the accepted pointer unchanged. Runtime config resolves
   one generation for a server lifetime. `GLOBAL_SERVING_CONFIG` selects another
-  validated bundle; `GLOBAL_DATABASE_URL` still selects the database. Load matching
-  exports before serving it. Benchmark bundles are not production startup inputs.
+  validated bundle, including its serving exports. Benchmark bundles are not production startup inputs.
 - `just data-tiles --static-fine` is an explicit static alternative on that branch.
   It publishes separately under `GLOBAL_PREVIEW_ROOT/tiles/static/current`, preserving
   the dynamic bundle at `tiles/current`; it does not supply dynamic `serving.json`.
-  `--checkpoint-shards` alone does not select static export. `global-db-load`/`global-start` consume
+  `--checkpoint-shards` alone does not select static export. `global-start` consumes
   the selected managed configuration rather than assuming old loose directories.
 
 The optional preparation gates also reject **used nonidentity mappings** between
@@ -146,8 +146,8 @@ compares normalized source and all-system totals after the species join. Main's
 preview recipes explicitly defer the expensive lossless audit; do not describe a
 preview as having passed the complete standalone audit.
 
-Compact `cell_species_lists.parquet` avoids expanding a huge relation into the
-PostgreSQL `cell_species` table. Without the skip flag the builder refuses expanded
+Compact `cell_species_lists.parquet` avoids expanding a huge cell/species
+relation; no serving path reads the expanded `cell_species` export. Without the skip flag the builder refuses expanded
 exports above its configured safety threshold (currently 100 million relationships).
 The existing API can read selected fine-cell lists from base-cell partitions;
 absence of list data and a genuinely empty cell require separate handling. The

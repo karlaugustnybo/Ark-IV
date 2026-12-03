@@ -291,7 +291,7 @@ Reaggregate memberships only if a custom map mode is actually requested.
 
 Audit registered assessment inputs for population trend, assessment date/scope
 and threat classifications. Carry available fields through species exports,
-the PostgreSQL loader/schema and API. A field existing in an acquired file or
+the serving store and API. A field existing in an acquired file or
 GoaT export does not establish that it is authoritative or already served;
 record source and assessment identity and prefer the appropriate IUCN evidence.
 Do not acquire a new feed for unavailable fields in this milestone.
@@ -321,7 +321,7 @@ retains the coarse Arrow snapshot that the frontend normally uses. Fine
 resolution-7 metrics arrive through `/api/tiles/res7/{z}/{x}/{y}` as compact
 arrays backed by partitioned Parquet. Full static fine PMTiles are an explicit
 legacy option (`--static-fine`), not the default path. Rich species and cell
-records are served separately through the API and PostgreSQL/Parquet data.
+records are served separately through the API from Parquet serving data.
 
 Consequently, PMTiles file size is only one budget. Coarse Arrow affects startup
 download and memory; fine API bytes affect panning, decoding and rendering.
@@ -363,8 +363,8 @@ Current tile metrics are derived from shared `METRICS` definitions in
 `builders/coarse_cache.py` and `tiles.py`; the native reducer, coarse Arrow
 export and compact frontend arrays also depend on those definitions. Do not
 append every new analytical field to that list. Adding a Parquet column alone
-also does not make it available in PostgreSQL or the table API: update explicit
-export/loader/API projections only for the fields that surface needs.
+also does not make it available in the serving store or table API: update explicit
+export/store/API projections only for the fields that surface needs.
 
 Keep existing map projections explicit and versioned. Separate species/detail
 and analysis schemas from base map metrics and optional mode payloads. Reuse
@@ -726,8 +726,9 @@ time, active jobs and the single-job tail.
 
 ### A. Verify and scan independent archives concurrently
 
-The current [benchmark source scan](../../ark_pipeline/cli/benchmark_pipeline.py)
-iterates archives serially, deeply verifies each archive and performs its census.
+The [benchmark source scan](../../ark_pipeline/cli/benchmark_sample.py) once
+iterated archives serially; it now takes `--scan-workers` for bounded archive
+concurrency, and each archive is still deeply verified before its census.
 Investigate bounded archive-level concurrency under a shared CPU, memory and
 storage budget, rather than giving each archive an independent full-size pool.
 Each task should return its counts, exclusions and validation result; reduce
@@ -818,9 +819,9 @@ application memory exhaustion.
 
 ### E. Find useful sandbox CPU, worker and RAM configurations
 
-Reuse the existing
-[profiling launcher](../../sandbox/coreweave/scripts/profile_benchmark.py) and
-[job telemetry](../../sandbox/coreweave/scripts/profile_benchmark_job.py).
+Reuse the [sandbox launcher](../../sandbox/coreweave/scripts/launch.py) and the
+per-stage profiles every graph build records (the separate profiling launcher
+and job scripts were retired with the stage graph).
 Some current launcher/job settings request 8 CPUs/24 GiB and use fixed worker
 values; treat them as starting configurations to investigate, not an optimum.
 Check automatic sizing against effective cgroup CPU quotas, cpusets and memory

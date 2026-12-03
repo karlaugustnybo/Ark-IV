@@ -168,7 +168,7 @@ def _(
     mo,
     pl,
 ):
-    n_registered = con.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchone()[0]
+    n_registered = con.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchall()[0][0]
     pair_level = con.sql(f"""
         WITH lists AS (
             SELECT h3_index AS cell, UNNEST(species_ids) AS sid
@@ -228,10 +228,10 @@ def _(
 def _(SPECIES_P, RES3_AREA, RES3_SPAN, RES7_AREA, RES7_SPAN, con, mo):
     _lr = con.sql(
         f"SELECT COUNT(*) FILTER (redlist_category LIKE 'Lower Risk%') FROM '{SPECIES_P}'"
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     _na = con.sql(
         f"SELECT COUNT(*) FILTER (redlist_category = 'Not Assessed') FROM '{SPECIES_P}'"
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     mo.md(f"""
     ## 1. Reproducing the current score at resolution 3
 
@@ -1205,7 +1205,7 @@ def _(cell_scores, con, jaccard, math, mo, rank_set, spearman):
                 FROM cs
             )
             SELECT CORR(r1, r2) FROM f JOIN o USING (rn)
-        """).fetchone()[0]
+        """).fetchall()[0][0]
         )
 
     _nulls = {c: _rho_null(c) for c in ("rarity", "exact_only", "genus_partial")}
@@ -1270,14 +1270,14 @@ def _(cell_scores, con, h3, mo, pl):
     def _moran(col: str) -> tuple[float, float]:
         if S0 == 0:
             return float("nan"), float("nan")
-        _m = con.sql(f"SELECT AVG({col}) FROM m_v").fetchone()[0]
-        _den = con.sql(f"SELECT SUM((({col}) - {_m}) * (({col}) - {_m})) FROM m_v").fetchone()[0]
+        _m = con.sql(f"SELECT AVG({col}) FROM m_v").fetchall()[0][0]
+        _den = con.sql(f"SELECT SUM((({col}) - {_m}) * (({col}) - {_m})) FROM m_v").fetchall()[0][0]
         if not _den:
             return float("nan"), float("nan")
         _num = con.sql(f"""
             SELECT SUM((x.{col} - {_m}) * (y.{col} - {_m}))
             FROM m_e e JOIN m_v x ON x.ri = e.a JOIN m_v y ON y.ri = e.b
-        """).fetchone()[0]
+        """).fetchall()[0][0]
         _perm = []
         for _ in range(60):
             _pn = con.sql(f"""
@@ -1286,7 +1286,7 @@ def _(cell_scores, con, h3, mo, pl):
                 )
                 SELECT SUM((x.v - {_m}) * (y.v - {_m}))
                 FROM m_e e JOIN P x ON x.ri = e.a JOIN P y ON y.ri = e.b
-            """).fetchone()[0]
+            """).fetchall()[0][0]
             _perm.append((_n / S0) * (2 * (_pn or 0.0) / _den) if _den and S0 else 0.0)
         _i_obs = (_n / S0) * (2 * (_num or 0.0) / _den) if _den and S0 else 0.0
         _mu = sum(_perm) / len(_perm)

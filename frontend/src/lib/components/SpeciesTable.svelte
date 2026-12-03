@@ -1,12 +1,18 @@
 <script lang="ts">
-  import { ignoresWindowShortcut } from '$lib/map/keyboardShortcuts';
+  import { ignoresWindowShortcut } from '#lib/map/keyboardShortcuts.ts';
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
-  import { api, type SpeciesPage } from '$lib/api/client';
-  import SpeciesDataTable from '$lib/components/SpeciesDataTable.svelte';
-  import { dnaStatus, type SpeciesSortKey, type SpeciesTableRow } from '$lib/species-table';
-  import { includePointOnly, rangeRarity, scoreMode, weights } from '$lib/stores/weights';
-  import { boundaryFilters } from '$lib/stores/boundaries';
+  import { api, type SpeciesPage } from '#lib/api/client.ts';
+  import SpeciesDataTable from '#lib/components/SpeciesDataTable.svelte';
+  import { dnaStatus, type SpeciesSortKey, type SpeciesTableRow } from '#lib/species-table.ts';
+  import {
+    includePointOnly,
+    rangeRarityActive,
+    scoreMode,
+    weights,
+    type ScoreMode
+  } from '#lib/stores/weights.ts';
+  import { boundaryFilters } from '#lib/stores/boundaries.ts';
   import {
     tableDna,
     tableOrder,
@@ -15,7 +21,7 @@
     tableSearch,
     tableSort,
     tableSystems
-  } from '$lib/stores/species';
+  } from '#lib/stores/species.ts';
 
   // Rows arrive in blocks of the API's largest page, since 100 rows cost about
   // the same as 10, and are sliced into pages here. Paging inside a loaded block
@@ -52,17 +58,23 @@
   $: loading = !block && !error;
   $: totalPages = view ? Math.max(1, Math.ceil(view.total / perPage)) : 1;
 
-  // In the upper-bound mode, withheld species show their bound in the gap column.
-  $: upper = $scoreMode === 'expected-loss-upper';
+  // The gap column shows the quantity the score ranks: the fair share by
+  // default, the marginal gap under "Sequencing gain". Both bounded modes show
+  // withheld species at their upper bound.
+  $: share = $scoreMode === 'expected-loss-share';
+  $: bound = share || $scoreMode === 'expected-loss-upper';
   $: tableRows = (view?.rows ?? []).map((row): SpeciesTableRow => ({
     ...row,
-    gap_myr: upper ? row.gap_upper_myr : row.gap_myr,
+    gap_myr: share ? row.gap_share_upper_myr : bound ? row.gap_upper_myr : row.gap_myr,
     bounded:
       row.phylogenetic_status === 'baseline_incomplete' ||
-      (upper && row.phylogenetic_status != null && row.gap_upper_myr != null),
+      (bound &&
+        row.phylogenetic_status != null &&
+        (share ? row.gap_share_upper_myr : row.gap_upper_myr) != null),
     priority_bounded:
-      (upper && row.phylogenetic_status != null) || ($rangeRarity && row.range_incomplete === true),
-    priority_note: $rangeRarity ? rarityNote(row) : undefined,
+      (bound && row.phylogenetic_status != null) ||
+      ($rangeRarityActive && row.range_incomplete === true),
+    priority_note: $rangeRarityActive ? rarityNote(row) : undefined,
     dnaLabel: row.dna_level,
     dnaStatus: dnaStatus(row.dna_level)
   }));
@@ -78,15 +90,22 @@
     return undefined;
   }
 
+  // The gap column sorts by the gap the active score ranks.
+  function gapSort(mode: ScoreMode, key: SpeciesSortKey) {
+    if (key !== 'unsequenced_myr') return key;
+    return mode === 'expected-loss-share'
+      ? 'unsequenced_myr_share'
+      : mode === 'expected-loss-upper'
+        ? 'unsequenced_myr_upper'
+        : key;
+  }
+
   function params(blockIndex: number) {
     const current = get(weights);
     const filters = get(boundaryFilters);
     return new URLSearchParams({
       search: get(tableSearch),
-      sort:
-        get(scoreMode) === 'expected-loss-upper' && get(tableSort) === 'unsequenced_myr'
-          ? 'unsequenced_myr_upper'
-          : get(tableSort),
+      sort: gapSort(get(scoreMode), get(tableSort)),
       order: get(tableOrder),
       page: String(blockIndex + 1),
       per_page: String(BLOCK_ROWS),
@@ -99,7 +118,7 @@
       eez: (filters.eez ?? []).join(','),
       conservation_framework: (filters.conservation_framework ?? []).join(','),
       score: get(scoreMode),
-      range_rarity: String(get(rangeRarity)),
+      range_rarity: String(get(rangeRarityActive)),
       include_point_only: String(get(includePointOnly)),
       ...Object.fromEntries(Object.entries(current).map(([key, value]) => [key, String(value)]))
     });
@@ -235,7 +254,7 @@
     const subscriptions = [
       weights,
       scoreMode,
-      rangeRarity,
+      rangeRarityActive,
       includePointOnly,
       tableSearch,
       tableRedlist,

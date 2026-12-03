@@ -1,15 +1,16 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { Search, X } from 'lucide-svelte';
-  import { api, type SpeciesSuggestion } from '$lib/api/client';
+  import Search from 'lucide-svelte/icons/search';
+  import X from 'lucide-svelte/icons/x';
+  import { api, type SpeciesSuggestion } from '#lib/api/client.ts';
   import {
     includePassage,
     passageAvailable,
     selectedSpecies,
     speciesHighlight,
     speciesHighlightGradient
-  } from '$lib/stores/species';
-  import { parseCellSearch, type CellSearchSelection } from '$lib/map/cellSearch';
+  } from '#lib/stores/species.ts';
+  import { parseCellSearch, type CellSearchSelection } from '#lib/map/cellSearch.ts';
 
   export let cellSearch: (selection: CellSearchSelection) => string | null;
 
@@ -30,6 +31,12 @@
   const resultCache = new Map<string, SpeciesSuggestion[]>();
   const CACHE_SIZE = 24;
 
+  // An H3 index typed into the species box is offered as a cell jump instead of a name search.
+  $: cellMatch = (() => {
+    const parsed = parseCellSearch(query);
+    return parsed.ok ? parsed : null;
+  })();
+
   function normalizedQuery() {
     return query.trim().replace(/\s+/g, ' ');
   }
@@ -44,31 +51,23 @@
   }
 
   function scheduleSearch() {
-    clearTimeout(searchTimer);
-    abortController?.abort();
-    abortController = null;
-    requestId += 1;
+    cancelSearch();
     activeIndex = -1;
     error = '';
     if ($selectedSpecies && query !== $selectedSpecies.species_name) selectedSpecies.set(null);
     const nextQuery = normalizedQuery();
-    if (nextQuery.length < 2) {
+    open = nextQuery.length >= 2;
+    if (!open) {
       results = [];
-      loading = false;
-      open = false;
       return;
     }
-    const cached = resultCache.get(nextQuery.toLocaleLowerCase());
-    if (cached) {
-      results = cached;
-      loading = false;
-      open = true;
-      return;
-    }
-    results = [];
-    loading = true;
-    open = true;
-    searchTimer = setTimeout(() => search(nextQuery), 180);
+    // A cell index needs no name search; the dropdown shows the cell jump instead.
+    const cached = parseCellSearch(nextQuery).ok
+      ? []
+      : resultCache.get(nextQuery.toLocaleLowerCase());
+    results = cached ?? [];
+    loading = !cached;
+    if (!cached) searchTimer = setTimeout(() => search(nextQuery), 180);
   }
 
   async function search(searchQuery: string) {
@@ -107,24 +106,30 @@
     cancelSearch();
     query = row.species_name;
     speciesHighlightGradient.set(false);
-    selectedSpecies.set({ gbif_accepted_id: row.gbif_accepted_id, species_name: row.species_name });
+    selectedSpecies.set({ ark_id: row.ark_id, species_name: row.species_name });
     results = [];
     open = false;
     activeIndex = -1;
   }
 
   function clear() {
-    requestId += 1;
-    clearTimeout(searchTimer);
-    abortController?.abort();
-    abortController = null;
+    cancelSearch();
     query = '';
     results = [];
     open = false;
-    loading = false;
     error = '';
     selectedSpecies.set(null);
     includePassage.set(false);
+  }
+
+  function goToCell(selection: CellSearchSelection) {
+    const message = cellSearch(selection);
+    if (message) {
+      error = message;
+      return;
+    }
+    clear();
+    void collapse();
   }
 
   function submitCell() {
@@ -160,6 +165,11 @@
 
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
+    if (cellMatch && event.key === 'Enter') {
+      event.preventDefault();
+      goToCell(cellMatch);
+      return;
+    }
     if (!open || loading || !results.length) {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -174,14 +184,13 @@
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       activeIndex = (activeIndex - 1 + results.length) % results.length;
-    } else if (event.key === 'Enter' && activeIndex >= 0) {
+    } else if (event.key === 'Enter') {
+      // Enter without arrowing picks the top match, like most search boxes.
       event.preventDefault();
-      select(results[activeIndex]);
+      select(results[Math.max(activeIndex, 0)]);
     } else if (event.key === 'Escape') {
-      if (open) {
-        open = false;
-        activeIndex = -1;
-      } else collapse();
+      open = false;
+      activeIndex = -1;
     }
   }
 
@@ -195,9 +204,7 @@
   }
 
   onDestroy(() => {
-    clearTimeout(searchTimer);
-    requestId += 1;
-    abortController?.abort();
+    cancelSearch();
     resultCache.clear();
   });
 </script>
@@ -257,28 +264,42 @@
             aria-label="Clear species highlight"
             on:click={clear}>×</button
           >{/if}
-      </div>
-      {#if open}
-        <div id="species-highlight-results" class="species-results" role="listbox">
-          {#if loading}<div class="species-result-message">Searching…</div>
-          {:else if error}<div class="species-result-message is-error" role="status">{error}</div>
-          {:else if results.length}{#each results as row, index}<button
-                id={`species-result-${index}`}
+        {#if open}
+          <div id="species-highlight-results" class="species-results" role="listbox">
+            {#if cellMatch}<button
                 type="button"
                 role="option"
-                aria-selected={activeIndex === index}
-                class:is-active={activeIndex === index}
+                aria-selected="true"
+                class="is-active"
                 on:mousedown|preventDefault
-                on:click={() => select(row)}
-                ><em>{row.species_name}</em><span>{row.family || 'Family unknown'}</span></button
-              >{/each}
-          {:else}<div class="species-result-message">No matching species</div>{/if}
-        </div>
+                on:click={() => cellMatch && goToCell(cellMatch)}
+                ><em>Go to cell {cellMatch.h3Index}</em><span
+                  >Resolution {cellMatch.resolution}</span
+                ></button
+              >
+            {:else if loading}<div class="species-result-message">Searching…</div>
+            {:else if error}<div class="species-result-message is-error" role="status">{error}</div>
+            {:else if results.length}{#each results as row, index}<button
+                  id={`species-result-${index}`}
+                  type="button"
+                  role="option"
+                  aria-selected={activeIndex === index}
+                  class:is-active={activeIndex === index}
+                  on:mousedown|preventDefault
+                  on:click={() => select(row)}
+                  ><em>{row.species_name}</em><span>{row.family || 'Family unknown'}</span></button
+                >{/each}
+            {:else}<div class="species-result-message">No matching species</div>{/if}
+          </div>
+        {/if}
+      </div>
+      {#if $selectedSpecies && ($passageAvailable || $includePassage)}
+        <label
+          class="passage-toggle"
+          title="Adds a coarse passage range supplement; map scores stay unchanged"
+          ><input type="checkbox" bind:checked={$includePassage} /> Include passage in species range</label
+        >
       {/if}
-      <label title="Adds a coarse passage range supplement; map scores stay unchanged"
-        ><input type="checkbox" bind:checked={$includePassage} disabled={!$passageAvailable} /> Include
-        passage in species range</label
-      >
       <div class="highlight-footer">
         {#if $selectedSpecies}
           <div
@@ -425,6 +446,18 @@
     letter-spacing: 0.095em;
     text-align: left;
     text-transform: uppercase;
+  }
+  .species-panel > .passage-toggle {
+    display: flex;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    align-items: center;
+    gap: 0.45rem;
+    margin: 0.6rem 0 0 0.1rem;
+    color: var(--color-gray-700);
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
   }
   .species-hint {
     width: auto;

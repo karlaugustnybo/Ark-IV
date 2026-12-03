@@ -7,7 +7,7 @@ export type CellSearchSelection = {
   lat: number;
 };
 
-export type CellSearchFailureReason = 'empty' | 'invalid' | 'unsupported-resolution';
+type CellSearchFailureReason = 'empty' | 'invalid' | 'unsupported-resolution';
 
 export type CellSearchResult =
   | ({ ok: true } & CellSearchSelection)
@@ -19,16 +19,8 @@ export const CELL_SEARCH_FAILURE_MESSAGES: Record<CellSearchFailureReason, strin
   'unsupported-resolution': 'Unsupported resolution — only resolutions 3 and 7 are mapped'
 };
 
-export function normalizeCellSearchInput(rawInput: string): string {
-  return rawInput.trim().replace(/\s+/g, '').replace(/^0x/i, '').toLowerCase();
-}
-
-export function cellSearchFailureMessage(reason: CellSearchFailureReason): string {
-  return CELL_SEARCH_FAILURE_MESSAGES[reason];
-}
-
 export function parseCellSearch(rawInput: string): CellSearchResult {
-  const h3Index = normalizeCellSearchInput(rawInput);
+  const h3Index = rawInput.trim().replace(/\s+/g, '').replace(/^0x/i, '').toLowerCase();
   if (!h3Index) return cellSearchFailure('empty');
   if (!isValidCell(h3Index)) return cellSearchFailure('invalid');
   const resolution = getResolution(h3Index);
@@ -40,5 +32,5 @@ export function parseCellSearch(rawInput: string): CellSearchResult {
 }
 
 function cellSearchFailure(reason: CellSearchFailureReason): CellSearchResult {
-  return { ok: false, reason, message: cellSearchFailureMessage(reason) };
+  return { ok: false, reason, message: CELL_SEARCH_FAILURE_MESSAGES[reason] };
 }

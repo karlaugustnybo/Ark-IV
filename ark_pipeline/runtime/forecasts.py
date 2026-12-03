@@ -71,38 +71,6 @@ class Forecast:
         self.initial_counts = self.counts.copy()
         self.reference_work = (prior.get("estimate", {}).get("projected_workload", {}) if mode == "full" else prior.get("workload", {})) if prior else {}
 
-    def set_selection(self, selection: dict):
-        self.counts = Counter(row["size_bin"] for row in selection["rows"])
-        self.initial_counts = self.counts.copy()
-        self.jobs = {str(row["sample_id"]): row for row in selection["rows"]}
-        if not self.prior:
-            return
-        previous = {str(row["sample_id"]): row for row in self.prior["observations"]}
-        same_fixture = selection["sha256"] == self.prior.get("selection", {}).get("sha256")
-        expected_kernel = expected_pairs = 0
-        for key, row in self.jobs.items():
-            observation = previous.get(key) if same_fixture else None
-            if observation:
-                cost = observation["kernel_seconds"], observation["output_pairs"]
-            else:
-                cost = self.band_prior.get(row["size_bin"])
-            if cost is None:
-                self.base = {k: v for k, v in self.base.items() if k in {"source_scan", "crosswalk", "metadata", "boundaries"}}
-                return
-            if row.get("forced_extreme") and observation:
-                self.special_costs[key] = cost
-            expected_kernel += cost[0]
-            expected_pairs += cost[1]
-        old_kernel = sum(row["kernel_seconds"] for row in previous.values())
-        old_pairs = sum(row["output_pairs"] for row in previous.values())
-        for name in ("pairs", "lists", "coarse_db", "coarse_cache", "fine_metrics", "prepared_inputs", "tiles"):
-            if self.base.get(name) is not None:
-                denominator = old_kernel if name == "pairs" else old_pairs
-                if denominator > 0:
-                    self.base[name] *= (expected_kernel if name == "pairs" else expected_pairs) / denominator
-                else:
-                    self.base.pop(name, None)
-
     def accept(self, event: dict):
         name, kind = event["stage"], event["kind"]
         if kind == "stage_start":

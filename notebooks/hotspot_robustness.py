@@ -108,7 +108,7 @@ def _(duckdb, hashlib, json, os):
             raise ValueError(f"{_path} lacks columns: {', '.join(sorted(_missing))}")
         if (
             "resolution" in _columns
-            and _relation.filter("resolution IS DISTINCT FROM 3").count("*").fetchone()[0]
+            and _relation.filter("resolution IS DISTINCT FROM 3").count("*").fetchall()[0][0]
         ):
             raise ValueError(f"{_path} must contain resolution-3 rows only")
         with open(_path, "rb") as _stream:

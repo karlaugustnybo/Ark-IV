@@ -7,7 +7,6 @@ import json
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
 
 import duckdb
 import h3
@@ -17,7 +16,7 @@ from litestar.params import FromPath, FromQuery
 
 from ark_pipeline.builders.spatial_analytics import support_summary
 from ark_pipeline.runtime.provenance import sha256
-from backend.coverage_profiles import RequestSettings
+from backend.coverage_profiles import ProfileId, RequestSettings
 
 
 @dataclass
@@ -127,7 +126,7 @@ def range_details(species_id: str, page: int, per_page: int):
 
 @get('/api/analysis/ranges/{species_id:str}', operation_id='getRangeDetails')
 async def species_range_details(species_id: FromPath[str], page: FromQuery[int] = 1, per_page: FromQuery[int] = 50,
-    coverage_profile: FromQuery[Literal['resident', 'with-passage']] = 'resident') -> RangeDetails:
+    coverage_profile: FromQuery[ProfileId] = 'resident') -> RangeDetails:
     try:
         return await asyncio.to_thread(range_details, species_id, page, per_page)
     except (OSError, KeyError, InvalidAnalyticalGeneration, duckdb.Error) as error:
@@ -154,7 +153,7 @@ def cell_support(h3_index: str) -> SourceSupportDetails:
         if not any(k.startswith('support_') for k in outputs):
             raise HTTPException(status_code=503, detail='This membership generation does not retain source support')
         summary = dict(species=0, polygon=0, point=0, hydrobasin=0, multiple=0, unknown=0,
-                       fractions={key: None for key in ('polygon', 'point', 'hydrobasin', 'multiple', 'unknown')},
+                       fractions=dict.fromkeys(('polygon', 'point', 'hydrobasin', 'multiple', 'unknown')),
                        interpretation='source support; overlapping fractions, not biological confidence')
     else:
         with duckdb.connect() as c:
@@ -166,7 +165,7 @@ def cell_support(h3_index: str) -> SourceSupportDetails:
 
 @get('/api/analysis/cells/{h3_index:str}/support', operation_id='getSourceSupportDetails')
 async def source_support_details(h3_index: FromPath[str],
-    coverage_profile: FromQuery[Literal['resident', 'with-passage']] = 'resident') -> SourceSupportDetails:
+    coverage_profile: FromQuery[ProfileId] = 'resident') -> SourceSupportDetails:
     try:
         return await asyncio.to_thread(cell_support, h3_index)
     except (OSError, KeyError, InvalidAnalyticalGeneration, duckdb.Error) as error:

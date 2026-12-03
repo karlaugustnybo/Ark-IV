@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 
+from backend.coverage_profiles import ProfileId
+
 
 @dataclass
 class HealthResponse:
@@ -20,7 +22,8 @@ class StatsResponse:
 
 @dataclass
 class SpeciesRow:
-    gbif_accepted_id: str
+    # ARK species ID (redesign §4); stable across IUCN releases for an unchanged concept.
+    ark_id: int
     iucn_sis_id: str | None
     iucn_assessment_id: str | None
     gbif_taxon_id: str | None
@@ -38,11 +41,15 @@ class SpeciesRow:
     # Marginal gap assuming the species is unsequenced; set for every species
     # with a tree placement, including those withheld from `gap_myr`.
     gap_upper_myr: float | None = None
+    # Fair share of the uncovered branches above the species, split among the
+    # placed non-extinct species below each branch (the map's gap layer term).
+    gap_share_upper_myr: float | None = None
     edge2_myr_median: float | None = None
     edge2_myr_p025: float | None = None
     edge2_myr_p975: float | None = None
     # Null when a gap is scored; otherwise why branch-length priority is absent:
-    # unavailable_tree_identity, unsafe_genomic_identity, baseline_incomplete
+    # unavailable_tree_identity, no_ncbi_taxon (no NCBI record to check),
+    # unsafe_genomic_identity (an ambiguous NCBI link), baseline_incomplete
     # (gap is an upper bound) or not_loaded (no phylogenetic generation row).
     phylogenetic_status: str | None = None
     # Distinct mapped resolution-7 cells worldwide; null without a loaded range.
@@ -66,7 +73,7 @@ class SpeciesPage:
 
 @dataclass
 class SpeciesSuggestion:
-    gbif_accepted_id: str
+    ark_id: int
     species_name: str
     family: str
 
@@ -79,7 +86,7 @@ class SpeciesSuggestions:
 
 @dataclass
 class SpeciesCellsResponse:
-    gbif_accepted_id: str
+    ark_id: int
     species_name: str
     resolution: int
     cells: list[str] = field(default_factory=list)
@@ -89,7 +96,7 @@ class SpeciesCellsResponse:
 
 @dataclass
 class CellSpeciesRow:
-    gbif_accepted_id: str
+    ark_id: int
     iucn_sis_id: str | None
     iucn_assessment_id: str | None
     gbif_taxon_id: str | None
@@ -101,6 +108,13 @@ class CellSpeciesRow:
     metadata_status: str = "assessed"
     spatial_redlist_category: str | None = None
     iucn_assessment_latest: bool | None = None
+    # p(category) × fair-share upper-bound gap: the species' term in the map's
+    # phylogenetic-gap layer, so a cell's rows sum to its colour. Null without
+    # a safe tree placement.
+    gap_contribution_myr: float | None = None
+    range_cells: int | None = None
+    range_point_only: bool | None = None
+    phylogenetic_status: str | None = None
 
 
 @dataclass
@@ -138,12 +152,12 @@ class CellDetailsResponse:
 
 @dataclass
 class CoverageProfile:
-    id: str
+    id: ProfileId
     label: str
     available: bool
 
 
 @dataclass
 class CoverageProfilesResponse:
-    selected: str
+    selected: ProfileId
     profiles: list[CoverageProfile]

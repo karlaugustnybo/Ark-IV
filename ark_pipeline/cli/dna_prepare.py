@@ -47,10 +47,10 @@ def build(root: Path, crosswalk: Path, output_root: Path) -> dict:
                            for key in ('taxon_id', *FIELDS))
     with duckdb.connect() as c:
         configure_duckdb(c, threads=1, memory_limit='512MB')
-        raw = c.execute(f"SELECT {projection} FROM read_csv(?, delim='\t', header=true, all_varchar=true, sample_size=-1) WHERE lower(taxon_rank)='species'",
-                        [str(paths['goat'])]).to_arrow_table().to_pylist()
-        targets = c.execute('''SELECT iucn_sis_id, matched_ncbi_species_taxid,
-            safe_for_automatic_species_trait_transfer FROM read_parquet(?)''', [str(crosswalk)]).to_arrow_table().to_pylist()
+        raw = c.sql(f"SELECT {projection} FROM read_csv(?, delim='\t', header=true, all_varchar=true, sample_size=-1) WHERE lower(taxon_rank)='species'",
+                        params=[str(paths['goat'])]).to_arrow_table().to_pylist()
+        targets = c.sql('''SELECT iucn_sis_id, matched_ncbi_species_taxid,
+            safe_for_automatic_species_trait_transfer FROM read_parquet(?)''', params=[str(crosswalk)]).to_arrow_table().to_pylist()
     def canonical(value):
         return canonical_taxid(str(value), merges) if value is not None else None
     ids = [canonical(row['taxon_id']) for row in raw]

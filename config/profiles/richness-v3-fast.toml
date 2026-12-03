@@ -1,0 +1,15 @@
+# Opt-in approximate coverage. Use richness-v3 for exact contacts.
+extends = "richness-v3"
+description = "IUCN richness v3 with fast native H3 overlap; exact edge and corner contacts may be omitted."
+
+[spatial]
+profile_id = "iucn-richness-fast-v3"
+
+[spatial.coverage]
+definition = "Approximate native H3 overlap of eligible range polygons; exact edge/corner contacts may be omitted. At or above 100 square degrees of bbox area, coverage uses bounded 0.01 degree decision simplification with a conservative WGS84 displacement bound of 1116.94 metres."
+
+[spatial.hydrobasin_coverage]
+definition = "Each eligible IUCN species-to-HYBAS_ID relationship inherits fast native-overlap resolution-7 coverage of that HydroBASINS v1c polygon; exact edge/corner contacts may be omitted. Each referenced basin is covered once and reused across species tables."
+
+[spatial.algorithm]
+coverage_mode = "fast"

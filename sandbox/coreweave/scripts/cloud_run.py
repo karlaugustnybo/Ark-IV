@@ -30,8 +30,8 @@ REPOSITORY = watch_run.REPOSITORY
 PRIVATE = REPOSITORY / "sandbox/coreweave/results"
 CONFIG = PRIVATE / "cloud-run.json"
 LEDGER = PRIVATE / "cloud-runs.json"
-MODES = {"fast": "config/spatial_semantics_iucn_richness_v3_fast_partial_basins.toml",
-         "precise": "config/spatial_semantics_iucn_richness_v3_partial_basins.toml"}
+MODES = {"fast": "config/profiles/richness-v3-fast-partial-basins.toml",
+         "precise": "config/profiles/richness-v3-partial-basins.toml"}
 SECRET = re.compile(rb"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}"
                     rb"|AKIA[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{32,}")
 

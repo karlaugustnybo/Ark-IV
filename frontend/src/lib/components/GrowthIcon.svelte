@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { GrowthStage } from '$lib/research';
+  import type { GrowthStage } from '#lib/research.ts';
 
   export let stage: GrowthStage;
   export let size = 16;

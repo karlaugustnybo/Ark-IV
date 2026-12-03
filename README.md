@@ -5,8 +5,8 @@
 Ark-IV is an interactive conservation-priority map that combines extinction
 risk, DNA-sequencing evidence, evolutionary distinctiveness, and global species
 distributions. The application uses a SvelteKit/deck.gl map, a typed Litestar
-API, PostgreSQL for relational reads, PMTiles for coarse global context, and
-partitioned Parquet for fine H3 cells.
+API reading an in-process DuckDB serving store, PMTiles for coarse global context,
+and partitioned Parquet for fine H3 cells.
 
 This repository is a **code release, not a data release**. IUCN and EDGE-backed
 records, global species distributions, databases, tiles, and generated serving
@@ -24,11 +24,16 @@ in reading order. Historical experiments live in a local-only, Git-ignored
 | Directory | Contents |
 | --- | --- |
 | `ark_pipeline/cli/` | Acquisition, spatial processing, orchestration and benchmark entry points |
-| `ark_pipeline/builders/` | Serving database, species, metrics and boundary builders |
+| `ark_pipeline/graph/` | Stage graph: content-identified outputs, manifests, resume and build diffs |
+| `ark_pipeline/sources/` | Source adapters and retained source versions |
+| `ark_pipeline/covers/` | Per-unit H3 coverage, stored and reused per source concept |
+| `ark_pipeline/matrix/` | Sparse species × cell incidence matrix and its metrics, lists and gap |
+| `ark_pipeline/occurrences/` | GBIF occurrence evidence beside mapped ranges |
+| `ark_pipeline/builders/` | Serving export, species, metrics and boundary builders |
 | `ark_pipeline/spatial/` | Coverage kernels, jurisdiction membership and boundary paths |
 | `ark_pipeline/aggregation/` | Pair reduction, species lists and native metrics |
 | `ark_pipeline/runtime/` | Resources, progress, estimates, checkpoints and provenance |
-| `backend/` | API and PostgreSQL serving |
+| `backend/` | Litestar API and in-process DuckDB serving store |
 | `frontend/` | Svelte application and frontend tests |
 | `app/static/` | Shared browser assets and checked-in boundary catalogues |
 | `config/` | Source inventories and supported spatial profiles |
@@ -49,26 +54,22 @@ for the decisions that still require evidence or biological review.
 
 The source workflow is documented in [data acquisition](docs/pipeline/02_data_acquisition.md),
 and the spatial-to-H3 stage in [spatial rebuild](docs/pipeline/04_spatial_rebuild.md).
-Run `just data-build` for the complete workflow from source acquisition through
-range-polygon, point, and HydroBASINS pairs, species lists, metadata,
-coarse/fine metrics and static map tiles.
+Run `just data-build` for the complete workflow from the selected source
+versions through range-polygon, point, and HydroBASINS covers, the species ×
+cell incidence matrix, species lists, metadata, coarse/fine metrics and map tiles.
+It runs one stage graph (`ark build production`), so a repeated or interrupted
+build reuses every stage whose inputs are unchanged.
 Use `just data-build --dry-run` to preview it and `just data-update` to refresh
-sources and run the same workflow. Both automatically build or reuse the
+stale sources first and run the same workflow. Both automatically build or reuse the
 IUCN–GoaT crosswalk from verified IUCN, GoaT and NCBI snapshots before expensive
 processing. Uncertain matches remain unresolved and are recorded for review.
-`just data-status` provides a read-only source and spatial-output summary.
-After acquisition, `just data-benchmark` runs the existing stratified polygon
-fixture through serving and spatial analytics and reports stage timings and a projected total.
-That benchmark does not yet project point-CSV or HydroBASINS phases; the full
-build dashboard reports their measured work without folding it into a
-polygon-only ETA.
-When saved cloud timings exist, the benchmark also reports a separate full-run
-estimate combining fresh stage timings with benchmark projections, including
-analytics and scoring. It identifies reused stages and coverage/resource
-differences; restore and retention form a separate cloud total.
-Use `--workers 4` to set parallelism, `--max-per-bin 10` for a smaller stratified
-subset, or `--dry-run` to preview it. See the [benchmark guide](docs/pipeline/08_pipeline_benchmark.md).
-Both commands show a Rich dashboard with incremental progress, benchmark-informed
+`just data-status` shows which graph stages are current, stale or blocked
+without building anything.
+After acquisition, `just data-benchmark OUTPUT` runs the same stages on the
+stratified polygon sample and records per-stage timings in the build manifest.
+Use `--workers 4` to set parallelism or `--max-per-bin 10` for a smaller
+stratified subset. See the [benchmark guide](docs/pipeline/08_pipeline_benchmark.md).
+`data-build` and `data-update` show a Rich dashboard with incremental progress, benchmark-informed
 ETAs, CPU/RAM and worker counts. Progress is checkpointed on Ctrl+C; repeat the
 same command to restore compatible unfinished state. Use `--ui plain` for logs
 or `--fresh` for a new dashboard history/benchmark run.
@@ -76,9 +77,8 @@ Set `PIPELINE_WORKERS=4` in `.env`, or run `just data-build --workers 4`, to sha
 one parallelism setting across the compute stages. The default `auto` reserves
 memory for the desktop. `--metric-workers`, `--duckdb-threads` and
 `--tile-threads` provide stage overrides; dry runs show all effective counts.
-After generating pairs, `just data-aggregate` builds fine/coarse species lists
-without metadata. `just data-prepare` continues through aggregation,
-metadata, the coarse map, and fine metrics using the selected spatial profile.
+`just data-prepare` runs the same graph without refreshing the crosswalk or
+building tiles.
 It requires a current crosswalk; add `--crosswalk-mode refresh` to select the
 automatic crosswalk workflow. `just data-prepare --dry-run` shows its plan.
 Use `just data-prepare --tiles` to finish with coarse PMTiles and dynamic fine
@@ -89,12 +89,16 @@ Global ADM2 boundaries (49,308 areas across 180 available countries) are install
 with `just data-boundaries`, also run during global map preparation. Country-sized
 catalogues keep the worldwide geometry out of browser downloads.
 The [pipeline guide](docs/pipeline/01_data_pipeline.md) explains the crosswalk and database
-handoff. `just download` and `just update` remain available for acquisition only.
+handoff. `just sources-update` acquires stale sources without building, and
+`just sources-status` reports staleness read-only.
 
 ## Current state
 
 - Global resolution-3 context is parsed once from a compact Arrow snapshot and
-  preloaded only during browser idle time or explicit map-link intent.
+  preloaded only during browser idle time or explicit map-link intent. The same
+  warm-up loads the map code, starts MapLibre's workers and builds the res3
+  polygons in a worker, so the Map link navigates at once and the cells draw
+  before the basemap tiles arrive.
 - Fine resolution-7 cells are requested in compact typed arrays, committed as
   complete viewport generations, and cached by canonical web tile.
 - Country filtering includes the country's Marine Regions EEZ membership.
@@ -103,6 +107,10 @@ handoff. `just download` and `just update` remain available for acquisition only
   exact, prefix, substring, and typo-tolerant matches.
 - Map colour domains support species-count normalization and selected
   jurisdiction scopes.
+- `?cell=<h3>` on the map opens and keeps the selected cell, so a selection can
+  be shared as a link.
+- Red List filters in the table and cell panel group not-assessed, extinct and
+  legacy Lower Risk categories as "Other".
 - CI runs Python lint/tests, type-aware Oxlint, Oxfmt formatting, Svelte checks,
   frontend tests, the production build, and a release-content guard.
 
@@ -116,7 +124,7 @@ Remaining product and research work is tracked in [the roadmap](docs/roadmap.md)
 | Coarse map | One global resolution-3 Arrow snapshot; PMTiles remains the build/archive format |
 | Fine map | On-demand resolution-7 arrays from spatially sorted Parquet partitions |
 | API | Litestar served by Granian, with a checked-in OpenAPI contract |
-| Relational serving | PostgreSQL with compact cell/species and inverse species/cell arrays |
+| Relational serving | In-process DuckDB store loaded from the Parquet serving exports, with compact cell/species and species/cell lists |
 | Build pipeline | GDAL Arrow streams, native H3/GEOS, DuckDB, and Tippecanoe with validation reports |
 
 See [the serving schema](docs/reference/schema.md), [global serving
@@ -127,7 +135,6 @@ retrospective](docs/performance/map-performance-retrospective.md) for the detail
 
 - Python 3.13 and [uv](https://docs.astral.sh/uv/)
 - [Bun](https://bun.sh/) 1.3.9 or newer
-- PostgreSQL 16 or newer for API runtime and integration work
 - [Tippecanoe](https://github.com/felt/tippecanoe) when rebuilding PMTiles
 - [Just](https://just.systems/) for the documented commands
 
@@ -145,18 +152,19 @@ just install
 just check
 ```
 
-`just check` runs Ruff, type-aware Oxlint (including the GoaT JavaScript helper),
+`just check` runs Ruff, type-aware Oxlint,
 Oxfmt formatting checks, Python unit tests, Svelte/type checking, frontend
-unit tests, a production build, and the prospective-commit release guard. It
-does not require a running PostgreSQL server or the global external-data disk.
-Use `just frontend-format` to format frontend sources and the GoaT helper.
+unit tests, a production build, and the prospective-commit release guard. The
+Python unit tests do not require the global external-data disk; inspect the
+recipe first, since its notebook checks read local global snapshots.
+Use `just frontend-format` to format frontend sources.
 Generated API types, build output, dependencies, and the Bun lockfile are excluded
 from formatting. The frontend build uses Vite 8 with Oxc minification.
 
 ## Configure authorized local data
 
-Environment files hold all database credentials and source/generated paths and
-are ignored by Git. The examples contain local-only defaults:
+Environment files hold source/generated paths and server settings and are
+ignored by Git. The examples contain local-only defaults:
 
 ```bash
 cp .env.example .env
@@ -168,8 +176,7 @@ Keep the global raw and generated datasets under `GLOBAL_DATA_ROOT` and
 `GLOBAL_PREVIEW_ROOT`. Never weaken `.gitignore` to make a build work.
 
 `just start` / `just dev` use `GLOBAL_SERVING_CONFIG` to select an existing
-validated bundle. Its paths and `GLOBAL_DATABASE_URL` must identify the same
-snapshot. Optional DNA, phylogenetic and spatial generation paths should be
+validated bundle, whose recorded paths identify one snapshot. Optional DNA, phylogenetic and spatial generation paths should be
 recorded in that bundle's environment; startup clears unrelated inherited
 analysis selections. Changing `.env` affects future launches, so restart an
 already-running server to change its dataset. Source receipts stay immutable;
@@ -180,33 +187,39 @@ The complete global source inventory and identifier contract are in
 filter semantics, and rebuild commands are in [boundary
 filtering](docs/reference/boundary_filtering.md).
 
-## Build and load serving data
+## Build serving data
 
-With authorized local inputs configured, the ordinary one-time pipeline is:
+With authorized local inputs configured, the ordinary one-time build is:
 
 ```bash
-just db-configure
 just build-data
-just db-load
 ```
 
-Or run `just setup` to install dependencies and perform all three steps.
-`POSTGRES_ADMIN_URL` must connect as a role allowed to create the application
-role/database. `ark_pipeline/builders/coarse_cache.py` reads `SOURCE_DUCKDB_PATH`, writes normalized
-Parquet exports and score domains, and invokes Tippecanoe for `PMTILES_PATH`.
+Or run `just setup` to install dependencies and build. `ark_pipeline/builders/coarse_cache.py`
+reads `SOURCE_DUCKDB_PATH`, writes normalized Parquet exports and score domains,
+and invokes Tippecanoe for `PMTILES_PATH`. There is no separate database load:
+the API opens those Parquet exports in an in-process DuckDB store at startup.
+The store loads in the background (a few seconds): map metadata, Arrow
+snapshots and fine tiles are served at once, and species/cell requests wait
+for it. Each Granian worker holds its own copy, so `API_WORKERS` multiplies memory.
 
-The database loader skips the expanded `cell_species` relation by default.
-Global runtime uses compact `cell_species_lists`; set
-`LOAD_EXPANDED_CELL_SPECIES=true` only for a deliberate compatibility workflow.
-
-To construct the global serving profile, select `GLOBAL_H3_ROOT` and a reviewed
-crosswalk as described in the [pipeline guide](docs/pipeline/01_data_pipeline.md), then run:
+The API names species by ARK ID, so it also needs a concept registry that
+covers every served species. Create it once, then extend it for each new IUCN
+release, and point `CONCEPT_REGISTRY_PATH` at it:
 
 ```bash
-just global-prepare
-just data-tiles
-just global-db-configure
-just global-db-load
+just ark concepts update --registry data/concepts --release 2026-1 \
+  --crosswalk <crosswalk>.parquet --species "$EXPORT_DIR/species.parquet"
+```
+
+Keep a copy of the registry used for each served release; after a split or lump
+an older generation no longer resolves against the updated one.
+
+To construct the global serving profile from the registered sources and a
+reviewed crosswalk, as described in the [pipeline guide](docs/pipeline/01_data_pipeline.md), run:
+
+```bash
+just data-build
 ```
 
 The resolution-7 aggregation is resumable and publishes only complete,
@@ -217,12 +230,12 @@ End-to-end performance remains unbenchmarked. `RES7_WORKERS=1` and a smaller
 `DUCKDB_MEMORY_LIMIT` provide a bounded mode for memory-constrained machines.
 Use `just data-tiles --static-fine` for an optional full fine PMTiles snapshot
 under `GLOBAL_PREVIEW_ROOT/tiles/static/current/`; the dynamic `tiles/current/`
-bundle remains selected for startup and SQL loading.
+bundle remains selected for startup.
 Normal serving uses on-demand fine tiles.
 
 ## Run locally
 
-Once the global database, resolution-3 snapshot, and external resolution-7
+Once the serving exports, resolution-3 snapshot, and external resolution-7
 partitions are present:
 
 ```bash
@@ -230,8 +243,8 @@ just start
 ```
 
 `just start` selects the published serving bundle, or a compatible legacy preview.
-`GLOBAL_SERVING_CONFIG` selects an explicit validated bundle; `global-db-load`
-loads its recorded SQL exports. [Coverage profiles](docs/pipeline/coverage_profiles.md)
+`GLOBAL_SERVING_CONFIG` selects an explicit validated bundle; the API loads
+its recorded serving exports at startup. [Coverage profiles](docs/pipeline/coverage_profiles.md)
 describes separate resident/passage registration, the optional species-range
 supplement, unavailable fine evidence and archive revalidation.
 
@@ -267,6 +280,9 @@ uv run python -m backend.export_openapi
 cd frontend
 bun run generate:api
 ```
+
+The API rejects unknown query values with a 400: species `sort`/`order` are
+enums and scoring weights must be finite and non-negative.
 
 Frontend code imports generated types from
 `frontend/src/lib/api/schema.d.ts`; it does not maintain a second handwritten

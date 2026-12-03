@@ -1,18 +1,16 @@
 <script lang="ts">
-  import {
-    Dna,
-    MapPinned,
-    RotateCcw,
-    Search,
-    ShieldAlert,
-    SlidersHorizontal,
-    Trees,
-    X
-  } from 'lucide-svelte';
+  import Dna from 'lucide-svelte/icons/dna';
+  import MapPinned from 'lucide-svelte/icons/map-pinned';
+  import RotateCcw from 'lucide-svelte/icons/rotate-ccw';
+  import Search from 'lucide-svelte/icons/search';
+  import ShieldAlert from 'lucide-svelte/icons/shield-alert';
+  import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
+  import Trees from 'lucide-svelte/icons/trees';
+  import X from 'lucide-svelte/icons/x';
   import BoundaryFilter from './BoundaryFilter.svelte';
   import ScoringControls from './ScoringControls.svelte';
-  import { boundaryFilters, clearBoundaryFilters } from '$lib/stores/boundaries';
-  import { tableDna, tableRedlist, tableSearch, tableSystems } from '$lib/stores/species';
+  import { boundaryFilters, clearBoundaryFilters } from '#lib/stores/boundaries.ts';
+  import { tableDna, tableRedlist, tableSearch, tableSystems } from '#lib/stores/species.ts';
 
   const redlistOptions = [
     ['Critically Endangered', 'CR', 'cr'],
@@ -21,7 +19,12 @@
     ['Near Threatened', 'NT', 'nt'],
     ['Data Deficient', 'DD', 'dd'],
     ['Least Concern', 'LC', 'lc'],
-    ['Not Assessed', 'NA', 'na']
+    [
+      'Other',
+      'Other',
+      'na',
+      'Not assessed, extinct, extinct in the wild, or a legacy Lower Risk category'
+    ]
   ];
   const dnaOptions = [
     ['goat_data_deficient', 'Data deficient', 'data-deficient'],
@@ -33,7 +36,13 @@
   const systemOptions = ['Terrestrial', 'Freshwater', 'Marine'];
 
   $: spatialCount = Object.values($boundaryFilters).reduce((sum, values) => sum + values.length, 0);
-  $: filterCount = $tableRedlist.length + $tableDna.length + $tableSystems.length + spatialCount;
+  // A search narrows the table like any facet, so it counts as an active filter.
+  $: filterCount =
+    $tableRedlist.length +
+    $tableDna.length +
+    $tableSystems.length +
+    spatialCount +
+    ($tableSearch.trim() ? 1 : 0);
 
   function toggle(store: typeof tableRedlist, value: string) {
     store.update((selected) =>
@@ -57,7 +66,7 @@
         >Species filters</strong
       >
     </div>
-    {#if filterCount || $tableSearch}<button type="button" class="clear-filters" on:click={clear}
+    {#if filterCount}<button type="button" class="clear-filters" on:click={clear}
         ><RotateCcw size={13} strokeWidth={1.8} />Reset all</button
       >{/if}
   </div>
@@ -80,7 +89,7 @@
 
   <div class="facet-grid">
     <fieldset>
-      <legend><ShieldAlert size={14} strokeWidth={1.7} />IUCN status</legend>
+      <legend class="facet-legend"><ShieldAlert size={14} strokeWidth={1.7} />IUCN status</legend>
       <div class="facet-pills">
         {#each redlistOptions as option}<button
             type="button"
@@ -88,12 +97,12 @@
             class:active={$tableRedlist.includes(option[0])}
             aria-pressed={$tableRedlist.includes(option[0])}
             on:click={() => toggle(tableRedlist, option[0])}
-            title={option[0]}>{option[1]}</button
+            title={option[3] ?? option[0]}>{option[1]}</button
           >{/each}
       </div>
     </fieldset>
     <fieldset>
-      <legend><Dna size={14} strokeWidth={1.7} />DNA representation</legend>
+      <legend class="facet-legend"><Dna size={14} strokeWidth={1.7} />DNA representation</legend>
       <div class="facet-pills is-wide">
         {#each dnaOptions as option}<button
             type="button"
@@ -105,7 +114,7 @@
       </div>
     </fieldset>
     <fieldset>
-      <legend><Trees size={14} strokeWidth={1.7} />Ecosystem</legend>
+      <legend class="facet-legend"><Trees size={14} strokeWidth={1.7} />Ecosystem</legend>
       <div class="facet-pills is-wide ecosystem-pills">
         {#each systemOptions as option}<button
             type="button"
@@ -213,19 +222,6 @@
     margin: 0;
     padding: 0;
     border: 0;
-  }
-  legend {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0;
-    color: var(--color-gray-700);
-    font-size: 0.7rem;
-    font-weight: 700;
-    letter-spacing: 0.025em;
-  }
-  legend :global(svg) {
-    color: var(--color-tertiary-green);
   }
   .facet-pills {
     display: flex;
@@ -359,17 +355,6 @@
   .filter-status-dot.active {
     background: var(--color-primary-green);
     box-shadow: 0 0 0 3px var(--color-primary-green-10);
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
   }
   @media (max-width: 850px) {
     .facet-grid {

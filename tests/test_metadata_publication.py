@@ -117,7 +117,7 @@ class MetadataPublicationTests(unittest.TestCase):
                 self.assertEqual(serving_metadata.main(common + ["--iucn-metadata-mode", "off"]), 0)
             self.assertFalse((legacy / "acquisition/current.json").exists())
             with duckdb.connect() as db:
-                self.assertEqual(db.execute("SELECT species_name FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output / "species.parquet")]).fetchone(), ("IUCN taxon 999",))
+                self.assertEqual(db.execute("SELECT species_name FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output / "species.parquet")]).fetchall()[0], ("IUCN taxon 999",))
             baseline = contents(output)
             self.assertEqual(serving_metadata.main(common + ["--iucn-metadata-mode", "cache-only", "--iucn-details-dir", str(root / "missing")]), 1)
             self.assertEqual(contents(output), baseline)
@@ -189,7 +189,7 @@ class MetadataPublicationTests(unittest.TestCase):
                       "--output-dir", str(output), "--iucn-metadata-mode", "off"]
             self.assertEqual(serving_metadata.main(common), 0)
             with duckdb.connect() as db:
-                self.assertEqual(db.execute("SELECT species_name FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output / "species.parquet")]).fetchone(), ("Spatial species",))
+                self.assertEqual(db.execute("SELECT species_name FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output / "species.parquet")]).fetchall()[0], ("Spatial species",))
                 self.assertEqual(db.execute("SELECT system FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output / "species_systems.parquet")]).fetchall(), [("Terrestrial",)])
             baseline = contents(output)
             for status in (None, "failed"):

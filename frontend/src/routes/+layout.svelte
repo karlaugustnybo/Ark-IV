@@ -1,19 +1,14 @@
 <script lang="ts">
-  import { withCoverageProfile } from '$lib/map/coverageProfile';
+  import { withCoverageProfile } from '#lib/map/coverageProfile.ts';
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import '../app.css';
-  import { preloadMapBundle, preloadMapBundleInIdleTime } from '$lib/map/mapBundle';
-  import { navigateToPreloadedMap } from '$lib/map/mapNavigation';
+  import { warmMap, warmMapInIdleTime } from '#lib/map/mapNavigation.ts';
   let { children } = $props();
-  const warmMap = () => {
-    void preloadMapBundle().catch(() => {});
-  };
 
-  // Warm the global map after the current page becomes idle. Direct map intent
-  // (hover, focus, or pointer-down) starts it immediately, while slow/save-data
-  // connections are left alone until the user actually opens the map.
-  onMount(preloadMapBundleInIdleTime);
+  // Fetch the map's code and data once the page is idle; map intent (hover,
+  // focus, or pointer-down) decodes them. Slow/save-data connections wait for intent.
+  onMount(warmMapInIdleTime);
 </script>
 
 <svelte:head>
@@ -37,7 +32,6 @@
     ><a
       href={withCoverageProfile('/map')}
       aria-current={page.url.pathname === '/map' ? 'page' : undefined}
-      onclick={navigateToPreloadedMap}
       onpointerenter={warmMap}
       onfocus={warmMap}
       onpointerdown={warmMap}><span>Map</span></a

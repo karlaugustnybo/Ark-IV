@@ -1,4 +1,6 @@
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, loadEnv } from 'vite';
 
@@ -7,7 +9,14 @@ export default defineConfig(({ mode }) => {
   const target = env.BACKEND_PROXY_TARGET;
   if (!target) throw new Error('BACKEND_PROXY_TARGET must be set in frontend/.env');
   return {
-    plugins: [tailwindcss(), sveltekit()],
+    plugins: [
+      tailwindcss(),
+      sveltekit({
+        preprocess: vitePreprocess(),
+        adapter: adapter({ fallback: 'index.html' }),
+        files: { assets: '../app/static' }
+      })
+    ],
     // Vite 8 uses Oxc transforms and Rolldown (Oxc parser/resolver).
     build: { minify: 'oxc' },
     // MapLibre owns its worker bundle. Letting Vite prebundle the worker as a

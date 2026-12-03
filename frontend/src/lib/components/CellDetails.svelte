@@ -4,11 +4,11 @@
 </script>
 
 <script lang="ts">
-  import { ignoresWindowShortcut } from '$lib/map/keyboardShortcuts';
+  import { ignoresWindowShortcut } from '#lib/map/keyboardShortcuts.ts';
   import { onDestroy, tick } from 'svelte';
-  import { api, type CellDetailsResponse, type CellSpeciesRow } from '$lib/api/client';
-  import SpeciesDataTable from '$lib/components/SpeciesDataTable.svelte';
-  import { dnaStatus, type SpeciesSortKey, type SpeciesTableRow } from '$lib/species-table';
+  import { api, type CellDetailsResponse, type CellSpeciesRow } from '#lib/api/client.ts';
+  import SpeciesDataTable from '#lib/components/SpeciesDataTable.svelte';
+  import { dnaStatus, type SpeciesSortKey, type SpeciesTableRow } from '#lib/species-table.ts';
   import {
     cellDetails,
     cellLoading,
@@ -16,12 +16,11 @@
     resolution,
     selectedH3,
     selectedH3Resolution
-  } from '$lib/stores/map';
-  import { weights, type WeightKey } from '$lib/stores/weights';
-  import { knowledgeLimitsText, occupancyCaveatText } from '$lib/map/cellCaveats';
+  } from '#lib/stores/map.ts';
+  import { mapScore, weights, type MapScore, type WeightKey } from '#lib/stores/weights.ts';
+  import { knowledgeLimitsText, occupancyCaveatText } from '#lib/map/cellCaveats.ts';
 
-  type ScoredSpecies = CellSpeciesRow &
-    SpeciesTableRow & { threat: number; dna: number; priority: number };
+  type ScoredSpecies = CellSpeciesRow & SpeciesTableRow & { threat: number; dna: number };
   type BoundaryMembership = NonNullable<CellDetailsResponse['boundaries']>[number];
   type BoundaryGroup = {
     framework: string;
@@ -45,7 +44,43 @@
   let error = '';
   let cellSearch = '';
   let redlistFilters: string[] = [];
+  const redlistOptions = [
+    ['Critically Endangered', 'CR'],
+    ['Endangered', 'EN'],
+    ['Vulnerable', 'VU'],
+    ['Near Threatened', 'NT'],
+    ['Data Deficient', 'DD'],
+    ['Least Concern', 'LC'],
+    ['Other', 'Other']
+  ] as const;
+  const currentCategories = new Set<string>(redlistOptions.slice(0, -1).map(([name]) => name));
+  // Matches the table's "Other": not assessed, extinct, extinct in the wild, legacy Lower Risk.
+  const redlistBucket = (category: string) =>
+    currentCategories.has(category) ? category : 'Other';
   let dnaFilters: string[] = [];
+  const dnaOptions = [
+    'GoaT Data Deficient',
+    'Missing Family',
+    'Missing Genus',
+    'Missing Species',
+    'Sampled'
+  ];
+  const statFields = [
+    ['Total species', 'total'],
+    ['Critically Endangered', 'CR'],
+    ['Endangered', 'EN'],
+    ['Vulnerable', 'VU'],
+    ['Near Threatened', 'NT'],
+    ['Data Deficient', 'DD'],
+    ['Least Concern', 'LC'],
+    ['Missing species DNA', 'missing_species_dna'],
+    ['Missing genus DNA', 'missing_genus_dna'],
+    ['Missing family DNA', 'missing_family_dna'],
+    ['GoaT data deficient', 'goat_data_deficient']
+  ] as const satisfies readonly (readonly [
+    string,
+    keyof NonNullable<CellDetailsResponse['stats']>
+  ])[];
   let perPage = 10;
   const owner = Symbol();
   let disposed = false;
@@ -71,40 +106,61 @@
     Sampled: 5
   };
 
+  // Categories outside these maps score 0 threat (unassessed/extinct) or the "sampled" DNA weight.
+  const threatWeightKeys: Partial<Record<string, WeightKey>> = {
+    'Critically Endangered': 'cr',
+    Endangered: 'en',
+    Vulnerable: 'vu',
+    'Near Threatened': 'nt',
+    'Data Deficient': 'dd',
+    'Least Concern': 'lc'
+  };
+  const dnaWeightKeys: Partial<Record<string, WeightKey>> = {
+    'GoaT Data Deficient': 'gdd',
+    'Missing Family': 'fam',
+    'Missing Genus': 'gen',
+    'Missing Species': 'sp'
+  };
+
+  /**
+   * The species' share of the cell's map colour: its term in the gap layer
+   * (÷ mapped cells under range rarity, unscored for point-only ranges), or
+   * the custom threat × DNA weights. So the list ranks what colours the cell.
+   */
+  function gapPriority(species: CellSpeciesRow, score: MapScore): number | null {
+    const gap = species.gap_contribution_myr ?? null;
+    if (score === 'gap' || gap === null) return gap;
+    const cells = species.range_cells ?? 0;
+    return species.range_point_only || cells <= 0 ? null : gap / cells;
+  }
+
   function enrich(
     species: CellSpeciesRow,
-    currentWeights: Record<WeightKey, number>
+    currentWeights: Record<WeightKey, number>,
+    score: MapScore
   ): ScoredSpecies {
-    const threat =
-      (
-        {
-          'Critically Endangered': currentWeights.cr,
-          Endangered: currentWeights.en,
-          Vulnerable: currentWeights.vu,
-          'Near Threatened': currentWeights.nt,
-          'Data Deficient': currentWeights.dd,
-          'Least Concern': currentWeights.lc
-        } as Record<string, number>
-      )[species.redlist_category] ?? 0;
-    const dna =
-      species.dna_level === 'GoaT Data Deficient'
-        ? currentWeights.gdd
-        : species.dna_level === 'Missing Family'
-          ? currentWeights.fam
-          : species.dna_level === 'Missing Genus'
-            ? currentWeights.gen
-            : species.dna_level === 'Missing Species'
-              ? currentWeights.sp
-              : currentWeights.samp;
+    const threatKey = threatWeightKeys[species.redlist_category];
+    const threat = threatKey ? currentWeights[threatKey] : 0;
+    const dna = currentWeights[dnaWeightKeys[species.dna_level] ?? 'samp'];
+    const custom = score === 'custom';
     const dnaLabel =
-      species.dna_level === 'Sampled' ? 'Already Sampled' : `${species.dna_level} (${dna})`;
+      species.dna_level === 'Sampled'
+        ? 'Already Sampled'
+        : custom
+          ? `${species.dna_level} (${dna})`
+          : species.dna_level;
+    const priority = custom ? threat * dna : gapPriority(species, score);
     return {
       ...species,
       threat,
       dna,
       dnaLabel,
       dnaStatus: dnaStatus(species.dna_level),
-      priority: threat * dna
+      priority,
+      priority_note:
+        priority === null && species.gap_contribution_myr != null
+          ? 'Range rarity leaves out point-only and unmapped ranges'
+          : undefined
     };
   }
 
@@ -120,7 +176,10 @@
     else if (activeSort === 'redlist_category')
       result = (statusRanks[a.redlist_category] ?? 7) - (statusRanks[b.redlist_category] ?? 7);
     else if (activeSort === 'dna_level') result = a.dna - b.dna;
-    else result = a.priority - b.priority;
+    else if (a.priority === null || b.priority === null) {
+      // Unscored rows stay last in either direction, as in the species table.
+      if (a.priority !== b.priority) return a.priority === null ? 1 : -1;
+    } else result = a.priority - b.priority;
     if (result) return activeOrder === 'asc' ? result : -result;
     if (activeSort === 'priority') {
       result = (statusRanks[a.redlist_category] ?? 7) - (statusRanks[b.redlist_category] ?? 7);
@@ -131,13 +190,14 @@
   }
 
   $: scored = ($cellDetails?.species ?? [])
-    .map((species) => enrich(species, $weights))
+    .map((species) => enrich(species, $weights, $mapScore))
     .filter((species) => {
       const query = cellSearch.trim().toLocaleLowerCase();
       return (
         (!query ||
           `${species.species_name} ${species.family}`.toLocaleLowerCase().includes(query)) &&
-        (!redlistFilters.length || redlistFilters.includes(species.redlist_category)) &&
+        (!redlistFilters.length ||
+          redlistFilters.includes(redlistBucket(species.redlist_category))) &&
         (!dnaFilters.length || dnaFilters.includes(species.dna_level))
       );
     })
@@ -207,9 +267,7 @@
   $: requestKey = $selectedH3 ? `${$selectedH3}:${cellResolution}:${$habitatSystem}` : '';
   $: if (requestKey && requestKey !== lastRequestKey && $selectedH3) {
     lastRequestKey = requestKey;
-    copyGeneration += 1;
-    copyState = '';
-    if (copyResetTimer) clearTimeout(copyResetTimer);
+    resetCopy();
     load($selectedH3, cellResolution, $habitatSystem);
   }
   $: if (!requestKey && cellAbortController) {
@@ -230,13 +288,17 @@
     page = 1;
   }
 
+  function resetCopy() {
+    copyGeneration += 1;
+    copyState = '';
+    if (copyResetTimer) clearTimeout(copyResetTimer);
+    copyResetTimer = null;
+  }
+
   function close() {
     cellAbortController?.abort();
     cellAbortController = null;
-    if (copyResetTimer) clearTimeout(copyResetTimer);
-    copyResetTimer = null;
-    copyState = '';
-    copyGeneration += 1;
+    resetCopy();
     cellLoading.set(false);
     lastRequestKey = '';
     selectedH3.set(null);
@@ -262,15 +324,12 @@
     }, 1800);
   }
 
+  const toggled = (values: string[], value: string) =>
+    values.includes(value) ? values.filter((item) => item !== value) : [...values, value];
+
   function toggleFilter(kind: 'redlist' | 'dna', value: string) {
-    if (kind === 'redlist')
-      redlistFilters = redlistFilters.includes(value)
-        ? redlistFilters.filter((item) => item !== value)
-        : [...redlistFilters, value];
-    else
-      dnaFilters = dnaFilters.includes(value)
-        ? dnaFilters.filter((item) => item !== value)
-        : [...dnaFilters, value];
+    if (kind === 'redlist') redlistFilters = toggled(redlistFilters, value);
+    else dnaFilters = toggled(dnaFilters, value);
     page = 1;
   }
 
@@ -281,11 +340,9 @@
   }
   onDestroy(() => {
     disposed = true;
-    copyGeneration += 1;
+    resetCopy();
     cellAbortController?.abort();
     cellAbortController = null;
-    if (copyResetTimer) clearTimeout(copyResetTimer);
-    copyResetTimer = null;
     if (requestOwner === owner) {
       requestOwner = null;
       cellLoading.set(false);
@@ -352,9 +409,11 @@
       </p>
     {:else}
       <div class="cell-stats">
-        {#each [['Total species', $cellDetails.stats?.total ?? 0], ['Critically Endangered', $cellDetails.stats?.CR ?? 0], ['Endangered', $cellDetails.stats?.EN ?? 0], ['Vulnerable', $cellDetails.stats?.VU ?? 0], ['Near Threatened', $cellDetails.stats?.NT ?? 0], ['Data Deficient', $cellDetails.stats?.DD ?? 0], ['Least Concern', $cellDetails.stats?.LC ?? 0], ['Missing species DNA', $cellDetails.stats?.missing_species_dna ?? 0], ['Missing genus DNA', $cellDetails.stats?.missing_genus_dna ?? 0], ['Missing family DNA', $cellDetails.stats?.missing_family_dna ?? 0], ['GoaT data deficient', $cellDetails.stats?.goat_data_deficient ?? 0]] as stat}
+        {#each statFields as [label, key] (key)}
           <div class="stat-card">
-            <span class="stat-value">{stat[1]}</span><span class="stat-label">{stat[0]}</span>
+            <span class="stat-value">{$cellDetails.stats?.[key] ?? 0}</span><span class="stat-label"
+              >{label}</span
+            >
           </div>
         {/each}
       </div>
@@ -372,17 +431,20 @@
           /></label
         >
         <div class="cell-filter-row">
-          <span>IUCN</span
-          >{#each [['Critically Endangered', 'CR'], ['Endangered', 'EN'], ['Vulnerable', 'VU'], ['Near Threatened', 'NT'], ['Data Deficient', 'DD'], ['Least Concern', 'LC']] as option}<button
+          <span>IUCN</span>{#each redlistOptions as option}<button
               type="button"
+              title={option[0] === 'Other'
+                ? 'Not assessed, extinct, extinct in the wild, or a legacy Lower Risk category'
+                : option[0]}
+              aria-pressed={redlistFilters.includes(option[0])}
               class:active={redlistFilters.includes(option[0])}
               on:click={() => toggleFilter('redlist', option[0])}>{option[1]}</button
             >{/each}
         </div>
         <div class="cell-filter-row">
-          <span>DNA</span
-          >{#each ['GoaT Data Deficient', 'Missing Family', 'Missing Genus', 'Missing Species', 'Sampled'] as option}<button
+          <span>DNA</span>{#each dnaOptions as option}<button
               type="button"
+              aria-pressed={dnaFilters.includes(option)}
               class:active={dnaFilters.includes(option)}
               on:click={() => toggleFilter('dna', option)}>{option}</button
             >{/each}
@@ -487,6 +549,7 @@
     border-radius: var(--border-radius-base);
     background: color-mix(in srgb, var(--color-primary-green-5) 55%, var(--color-light-cream));
     font-family: var(--font-sans);
+    text-align: left;
   }
   .cell-boundary-group dt {
     color: var(--color-gray-500);
@@ -498,24 +561,25 @@
   }
   .cell-boundaries {
     display: grid;
-    gap: 0.2rem;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.2rem 1rem;
     max-height: 9rem;
     margin: 0;
     padding-right: 0.3rem;
     overflow-y: auto;
     scrollbar-width: thin;
   }
+  /* Groups dissolve into the list's two columns so every label shares one width. */
   .cell-boundary-group {
-    display: grid;
-    grid-template-columns: minmax(8.8rem, 0.34fr) minmax(0, 1.66fr);
-    gap: 0.45rem;
-    min-width: 0;
+    display: contents;
   }
   .cell-boundary-group dt {
     padding-top: 0.08rem;
+    white-space: nowrap;
   }
   .cell-boundary-group dt span {
     display: inline-grid;
+    vertical-align: 0.05rem;
     min-width: 1rem;
     height: 1rem;
     margin-left: 0.18rem;
@@ -620,26 +684,18 @@
     background: var(--color-primary-green-20);
     color: var(--color-accent-brown);
   }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-  }
   @media (max-width: 1000px) {
     .cell-table-filters {
       grid-template-columns: 1fr;
     }
   }
   @media (max-width: 640px) {
-    .cell-boundary-group {
-      grid-template-columns: 1fr;
+    .cell-boundaries {
+      grid-template-columns: minmax(0, 1fr);
       gap: 0.05rem;
+    }
+    .cell-boundary-group dd {
+      margin-bottom: 0.3rem;
     }
   }
 </style>

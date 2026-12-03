@@ -10,10 +10,11 @@ and validate/register completed downloads.
 
 1. Read [the acquisition guide](02_data_acquisition.md). Check `GLOBAL_DATA_ROOT`
    and available disk space; keep these large downloads on the intended data
-   disk. Run `just download` if a current action plan is not already available.
+   disk. Run `just sources-update` if a current action plan is not already available.
    Exit code 2 means a download or authorization action remains.
 2. Read `$GLOBAL_DATA_ROOT/acquisition/action-required.json`. Use its official
-   pages, file URLs, destination directories, and configured release. Consult
+   pages, provider filenames, destination directories
+   (`acquisition/incoming/<source>/<release>/`) and release. Consult
    the inventory files referenced by `config/data_sources.toml` for file labels,
    formats and `provider_filename` values. The action plan can list every file
    in an incomplete source: skip files that are already present and valid.
@@ -45,7 +46,8 @@ and validate/register completed downloads.
 
 7. After the account holder's authorization is established, record
    `IUCN_DATA_AUTHORIZED=true` in the ignored `.env`, if not already set.
-   Rerun `just download` to validate and register the staged files in place.
+   Rerun `just sources-update` to validate the staged files and keep them as
+   a retained version.
    Resolve its reported missing files, invalid archives or schema errors; a
    completed browser transfer alone is not successful acquisition.
 8. Report what was registered and what remains. For interrupted sessions, keep
@@ -55,4 +57,4 @@ and validate/register completed downloads.
    download preference changed solely for this task.
 
 Stop after acquisition unless processing was also requested. `just data-build`
-starts the expensive downstream workflow; `just download` does not.
+starts the expensive downstream workflow; `just sources-update` does not.

@@ -112,7 +112,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -361,7 +363,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -446,7 +450,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -555,7 +561,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -619,16 +627,16 @@
         "deprecated": false
       }
     },
-    "/api/species/{gbif_accepted_id}/assessment": {
+    "/api/species/{ark_id}/assessment": {
       "get": {
         "summary": "AssessmentDetails",
         "operationId": "getAssessmentDetails",
         "parameters": [
           {
-            "name": "gbif_accepted_id",
+            "name": "ark_id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "integer"
             },
             "required": true,
             "deprecated": false
@@ -640,7 +648,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -716,7 +726,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -792,7 +804,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -868,7 +882,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -954,6 +970,19 @@
             "in": "query",
             "schema": {
               "type": "string",
+              "enum": [
+                "species_name",
+                "family",
+                "redlist_category",
+                "threat_score",
+                "dna_level",
+                "unsequenced_myr",
+                "unsequenced_myr_upper",
+                "unsequenced_myr_share",
+                "edge2",
+                "range_cells",
+                "priority"
+              ],
               "default": "priority"
             },
             "required": false,
@@ -966,6 +995,10 @@
             "in": "query",
             "schema": {
               "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
               "default": "desc"
             },
             "required": false,
@@ -1005,6 +1038,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 4.0
             },
             "required": false,
@@ -1017,6 +1051,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 3.0
             },
             "required": false,
@@ -1029,6 +1064,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 2.0
             },
             "required": false,
@@ -1041,6 +1077,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 1.0
             },
             "required": false,
@@ -1053,6 +1090,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 2.0
             },
             "required": false,
@@ -1065,6 +1103,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 0.1
             },
             "required": false,
@@ -1077,6 +1116,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 2.0
             },
             "required": false,
@@ -1089,6 +1129,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 3.0
             },
             "required": false,
@@ -1101,6 +1142,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 4.0
             },
             "required": false,
@@ -1113,6 +1155,7 @@
             "in": "query",
             "schema": {
               "type": "number",
+              "minimum": 0.0,
               "default": 4.0
             },
             "required": false,
@@ -1125,18 +1168,7 @@
             "in": "query",
             "schema": {
               "type": "number",
-              "default": 0.0
-            },
-            "required": false,
-            "deprecated": false,
-            "allowEmptyValue": false,
-            "allowReserved": false
-          },
-          {
-            "name": "cov",
-            "in": "query",
-            "schema": {
-              "type": "number",
+              "minimum": 0.0,
               "default": 0.0
             },
             "required": false,
@@ -1248,9 +1280,10 @@
               "enum": [
                 "buckets",
                 "expected-loss",
-                "expected-loss-upper"
+                "expected-loss-upper",
+                "expected-loss-share"
               ],
-              "default": "buckets"
+              "default": "expected-loss-share"
             },
             "required": false,
             "deprecated": false,
@@ -1288,7 +1321,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -1390,7 +1425,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -1454,16 +1491,16 @@
         "deprecated": false
       }
     },
-    "/api/species/{gbif_accepted_id}/cells": {
+    "/api/species/{ark_id}/cells": {
       "get": {
         "summary": "SpeciesCells",
         "operationId": "getSpeciesCells",
         "parameters": [
           {
-            "name": "gbif_accepted_id",
+            "name": "ark_id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "integer"
             },
             "required": true,
             "deprecated": false
@@ -1499,7 +1536,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -1608,7 +1647,9 @@
               "type": "string",
               "enum": [
                 "resident",
-                "with-passage"
+                "with-passage",
+                "gbif",
+                "combined"
               ],
               "default": "resident"
             },
@@ -1828,8 +1869,8 @@
       },
       "CellSpeciesRow": {
         "properties": {
-          "gbif_accepted_id": {
-            "type": "string"
+          "ark_id": {
+            "type": "integer"
           },
           "iucn_sis_id": {
             "oneOf": [
@@ -1906,13 +1947,53 @@
                 "type": "null"
               }
             ]
+          },
+          "gap_contribution_myr": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "range_cells": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "range_point_only": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phylogenetic_status": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
         "required": [
+          "ark_id",
           "dna_level",
           "family",
-          "gbif_accepted_id",
           "gbif_taxon_id",
           "goat_taxon_id",
           "iucn_assessment_id",
@@ -1976,7 +2057,13 @@
       "CoverageProfile": {
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "resident",
+              "with-passage",
+              "gbif",
+              "combined"
+            ]
           },
           "label": {
             "type": "string"
@@ -1996,7 +2083,13 @@
       "CoverageProfilesResponse": {
         "properties": {
           "selected": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "resident",
+              "with-passage",
+              "gbif",
+              "combined"
+            ]
           },
           "profiles": {
             "items": {
@@ -2678,8 +2771,8 @@
       },
       "SpeciesCellsResponse": {
         "properties": {
-          "gbif_accepted_id": {
-            "type": "string"
+          "ark_id": {
+            "type": "integer"
           },
           "species_name": {
             "type": "string"
@@ -2704,7 +2797,7 @@
         },
         "type": "object",
         "required": [
-          "gbif_accepted_id",
+          "ark_id",
           "resolution",
           "species_name"
         ],
@@ -2741,8 +2834,8 @@
       },
       "SpeciesRow": {
         "properties": {
-          "gbif_accepted_id": {
-            "type": "string"
+          "ark_id": {
+            "type": "integer"
           },
           "iucn_sis_id": {
             "oneOf": [
@@ -2853,6 +2946,16 @@
               }
             ]
           },
+          "gap_share_upper_myr": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "edge2_myr_median": {
             "oneOf": [
               {
@@ -2926,9 +3029,9 @@
         },
         "type": "object",
         "required": [
+          "ark_id",
           "dna_level",
           "family",
-          "gbif_accepted_id",
           "gbif_taxon_id",
           "goat_taxon_id",
           "iucn_assessment_id",
@@ -2942,8 +3045,8 @@
       },
       "SpeciesSuggestion": {
         "properties": {
-          "gbif_accepted_id": {
-            "type": "string"
+          "ark_id": {
+            "type": "integer"
           },
           "species_name": {
             "type": "string"
@@ -2954,8 +3057,8 @@
         },
         "type": "object",
         "required": [
+          "ark_id",
           "family",
-          "gbif_accepted_id",
           "species_name"
         ],
         "title": "SpeciesSuggestion"

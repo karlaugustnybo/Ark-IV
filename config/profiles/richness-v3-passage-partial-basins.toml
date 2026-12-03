@@ -1,0 +1,10 @@
+# Alternate migration-inclusive profile. Adds passage (4) to the default
+# richness seasons; build and publish separately before using for map scores.
+extends = "richness-v3-partial-basins"
+description = "Correct richness v3 with partial basins and passage seasonality included."
+
+[spatial]
+profile_id = "iucn-richness-any-touch-v3-with-passage-partial-basins"
+
+[spatial.row_policy]
+seasonality = [1, 2, 3, 4, 5]

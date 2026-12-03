@@ -53,13 +53,13 @@ def reconcile(
             "unique_ecosystem_relationships": "SELECT count(*)=count(DISTINCT (gbif_accepted_id,system)) FROM species_systems",
         }
         report["checks"] = {
-            name: bool(connection.execute(sql).fetchone()[0]) for name, sql in checks.items()
+            name: bool(connection.execute(sql).fetchall()[0][0]) for name, sql in checks.items()
         }
         if not all(report["checks"].values()):
             raise ValueError("Authoritative enrichment failed preservation checks")
         report["ecosystem_gaps_before"] = connection.execute(
             "SELECT count(*) FROM baseline ANTI JOIN baseline_systems USING(gbif_accepted_id)"
-        ).fetchone()[0]
+        ).fetchall()[0][0]
         columns = ["gbif_accepted_id", "species_name", "metadata_status"]
         report["ecosystem_gaps_remaining"] = [
             dict(zip(columns, row, strict=True))
@@ -68,13 +68,13 @@ def reconcile(
             ).fetchall()
         ]
         report["ecosystem_gaps_after"] = len(report["ecosystem_gaps_remaining"])
-        report["species_count"] = connection.execute("SELECT count(*) FROM species").fetchone()[0]
+        report["species_count"] = connection.execute("SELECT count(*) FROM species").fetchall()[0][0]
         report["spatial_only_before"] = connection.execute(
             "SELECT count(*) FROM baseline WHERE iucn_assessment_id IS NULL"
-        ).fetchone()[0]
+        ).fetchall()[0][0]
         report["spatial_only_after"] = connection.execute(
             "SELECT count(*) FROM species WHERE iucn_assessment_id IS NULL"
-        ).fetchone()[0]
+        ).fetchall()[0][0]
         report.update(
             status="passed",
             input_dir=str(input_dir),

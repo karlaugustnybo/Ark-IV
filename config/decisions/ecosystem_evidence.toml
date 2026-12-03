@@ -1,0 +1,15 @@
+# Reviewed IUCN ecosystem evidence (see ark_pipeline/decisions.py for the format).
+# The reviewed entries quote IUCN assessment text, so the file stays local and
+# ignored; this record names it by hash only.
+schema_version = 1
+
+[[decisions]]
+id = "ecosystem-evidence-2026-10-04"
+kind = "ecosystem_evidence"
+scope = { field = "species_systems", source = "iucn-assessment-catalog" }
+decision = "Add a realm to a species only where an explicit habitat account establishes occurrence in it."
+reviewer = "unrecorded"
+date = 2026-10-04
+rationale = "Migrated from the reviewed_on date of the existing file. Each entry establishes occurrence in a realm, never an exclusive realm; methodology.md §9 describes the rule."
+evidence = ["config/iucn_reviewed_ecosystem_evidence.json (local, ignored)"]
+artifact = { path = "config/iucn_reviewed_ecosystem_evidence.json", sha256 = "09ec86df727ad0b5b312bf2b18a1fb7684b4dc86f4d39d4211a6744aee6b30fd", root = "repository" }

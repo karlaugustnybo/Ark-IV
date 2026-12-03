@@ -1,0 +1,12 @@
+extends = "richness-v3"
+description = "Correct richness v3 that excludes, with an audit, basin relationships whose geometry is missing."
+# The original semantics file omitted coverage_mode (default "correct"); unsetting
+# it keeps that payload, and so this profile's digest, unchanged.
+unset = ["spatial.algorithm.coverage_mode"]
+
+[spatial]
+profile_id = "iucn-richness-any-touch-v3-partial-basins"
+
+[spatial.hydrobasin_coverage]
+# Explicitly incomplete: exact missing references are persisted as an audit.
+missing_geometry_policy = "exclude-with-audit"

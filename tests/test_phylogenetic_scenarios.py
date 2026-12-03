@@ -72,7 +72,7 @@ class EvidenceScenarioTests(unittest.TestCase):
             for row in inputs:
                 fields = ['sample_acquired', 'in_progress', 'ebp_standard_criteria', 'assembly_level', 'busco_completeness']
                 sql = ','.join(f'?::VARCHAR AS {k}' for k in fields)
-                actual = c.execute(f'SELECT {website_sql()} FROM (SELECT {sql})', [row.get(k) for k in fields]).fetchone()[0]
+                actual = c.execute(f'SELECT {website_sql()} FROM (SELECT {sql})', [row.get(k) for k in fields]).fetchall()[0][0]
                 self.assertEqual(actual, evaluate_evidence(row, DnaRule()).qualifies is True)
         for params in ({'version': 2}, {'min_busco': 20}, {'name': 'taxon-quality-proxy', 'min_busco': float('nan')}):
             with self.assertRaises(ValueError):

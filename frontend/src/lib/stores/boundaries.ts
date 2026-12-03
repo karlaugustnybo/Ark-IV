@@ -22,7 +22,7 @@ export type BoundaryFramework = {
   color: [number, number, number];
 };
 
-export type BoundaryProperties = {
+type BoundaryProperties = {
   code: string;
   name: string;
   parent_code?: string;
@@ -34,7 +34,7 @@ export type BoundaryProperties = {
   geometry_url?: string;
 };
 
-export type BoundaryFeature = {
+type BoundaryFeature = {
   type: 'Feature';
   properties: BoundaryProperties;
   geometry: { type: string; coordinates: unknown } | null;

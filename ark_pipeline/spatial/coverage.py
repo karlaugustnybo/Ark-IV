@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import tomllib
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +26,7 @@ from shapely import affinity, make_valid
 from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
+from ark_pipeline.profiles import spatial_payload
 from ark_pipeline.spatial.boundaries import h3_ring_polygon
 from ark_pipeline.spatial.simplification import simplify_grouped
 
@@ -81,13 +81,6 @@ class RepairAudit:
 
 
 @dataclass(frozen=True)
-class CoverageResult:
-    cells: tuple[str, ...]
-    candidate_cells: int
-    repair: RepairAudit
-
-
-@dataclass(frozen=True)
 class NativeCoverageResult:
     """Compact production result; H3 indexes remain native uint64 values."""
 
@@ -104,7 +97,12 @@ def canonical_json(value: Any) -> bytes:
 
 
 def load_spatial_profile(path: Path) -> SpatialProfile:
-    payload = tomllib.loads(path.read_text(encoding="utf-8"))
+    """Load the spatial semantics of a build profile (``config/profiles``).
+
+    The digest hashes the resolved ``[spatial]`` table, so it is independent of
+    how the profile is split across parent files.
+    """
+    payload = spatial_payload(path)
     digest = hashlib.sha256(canonical_json(payload)).hexdigest()
     missing_policy = payload.get("hydrobasin_coverage", {}).get("missing_geometry_policy", "error")
     if missing_policy not in {"error", "exclude-with-audit"}:
@@ -444,27 +442,6 @@ def _iter_longitude_normalized_pieces(
             yield affinity.translate(clipped, xoff=-turn * 360)
 
 
-def _safe_for_polyfill(geometry: BaseGeometry) -> BaseGeometry:
-    """Clip geometry to [-180, 180] so h3ronpy polyfill cannot hang.
-
-    h3ronpy's Rust ``geometry_to_cells`` may hang on coordinates outside
-    the valid longitude range. Antimeridian unwrapping can produce such
-    coordinates for global-range geometries. This function clips to the
-    normal range and returns only the polygonal parts, so every cell
-    whose center is inside the clipped geometry is also a candidate for
-    the original. The clipping is conservative — it can only remove
-    area, never add it — so no valid candidate cells are lost.
-    """
-    min_x, _, max_x, _ = geometry.bounds
-    if min_x >= -180 and max_x <= 180:
-        return geometry
-    clipped = geometry.intersection(box(-180, -90, 180, 90))
-    result = polygonal_parts(clipped)
-    if result is None or result.is_empty:
-        return geometry
-    return result
-
-
 def _sorted_unique_chunks(chunks: list[np.ndarray]) -> np.ndarray:
     """Deduplicate uint64 chunks without NumPy's high-overhead hash table."""
     if not chunks:
@@ -647,47 +624,6 @@ def _iter_candidate_cell_batches(
             results.close()
 
 
-def _candidate_cells_at_resolution(
-    geometry: BaseGeometry,
-    profile: SpatialProfile,
-    resolution: int,
-    *,
-    include_guaranteed: bool = True,
-) -> tuple[np.ndarray, np.ndarray]:
-    candidate_chunks: list[np.ndarray] = []
-    guaranteed_chunks: list[np.ndarray] = []
-    for candidates, guaranteed in _iter_candidate_cell_batches(
-        geometry,
-        profile,
-        resolution,
-        include_guaranteed=include_guaranteed,
-    ):
-        candidate_chunks.append(candidates)
-        if guaranteed.size:
-            guaranteed_chunks.append(guaranteed)
-    return (
-        _sorted_unique_chunks(candidate_chunks),
-        _sorted_unique_chunks(guaranteed_chunks),
-    )
-
-
-def _candidate_cells_untiled(
-    geometry: BaseGeometry,
-    profile: SpatialProfile,
-    resolution: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    candidates = []
-    guaranteed = []
-    for canonical in _iter_longitude_normalized_pieces(geometry):
-        candidates.append(np.asarray(geometry_to_cells(
-            canonical, resolution, ContainmentMode.IntersectsBoundary,
-        ), dtype=np.uint64))
-        guaranteed.append(np.asarray(geometry_to_cells(
-            canonical, resolution, ContainmentMode.ContainsBoundary,
-        ), dtype=np.uint64))
-    return _sorted_unique_chunks(candidates), _sorted_unique_chunks(guaranteed)
-
-
 def cell_polygon(cell: str) -> Polygon:
     native = np.asarray([h3_int.str_to_int(cell)], dtype=np.uint64)
     return _native_cell_polygons(native)[0]
@@ -714,60 +650,12 @@ def _native_cell_polygons(cells: np.ndarray) -> np.ndarray:
     return polygons
 
 
-def _intersection_across_antimeridian(
-    left: BaseGeometry, right: BaseGeometry
-) -> BaseGeometry | None:
-    pieces: list[BaseGeometry] = []
-    for turn in (-1, 0, 1):
-        shifted = affinity.translate(right, xoff=turn * 360)
-        try:
-            if not left.intersects(shifted):
-                continue
-            intersection = left.intersection(shifted)
-        except shapely.errors.GEOSException:
-            continue
-        polygonal = polygonal_parts(intersection)
-        if polygonal is not None and not polygonal.is_empty:
-            pieces.append(polygonal)
-    if not pieces:
-        return None
-    try:
-        unioned = shapely.union_all(np.asarray(pieces, dtype=object))
-    except shapely.errors.GEOSException:
-        return polygonal_parts(pieces[0]) if len(pieces) == 1 else None
-    return polygonal_parts(unioned)
-
-
 def _one_ring(cells: np.ndarray) -> np.ndarray:
     """Return cells plus their immediate neighbours as sorted uint64 values."""
     if not cells.size:
         return cells
     chunks = [h3_int.grid_disk(cell, 1) for cell in cells]
     return np.unique(np.concatenate(chunks))
-
-
-def _children_at_resolution(cells: np.ndarray, resolution: int) -> np.ndarray:
-    if not cells.size:
-        return cells
-    return np.unique(
-        np.concatenate(
-            [h3_int.cell_to_children(cell, resolution) for cell in cells]
-        )
-    )
-
-
-def _safe_full_cells(full_cells: np.ndarray, frontier: np.ndarray) -> np.ndarray:
-    """Find cells whose complete one-ring safety envelope is fully covered."""
-    if not full_cells.size or not frontier.size:
-        return np.empty(0, dtype=np.uint64)
-    full_lookup = {int(cell) for cell in full_cells}
-    full_frontier = np.intersect1d(frontier, full_cells, assume_unique=True)
-    safe = [
-        cell
-        for cell in full_frontier
-        if all(int(neighbour) in full_lookup for neighbour in h3_int.grid_disk(cell, 1))
-    ]
-    return np.asarray(safe, dtype=np.uint64)
 
 
 def direct_any_touch_intersecting_cells_native(
@@ -944,19 +832,6 @@ def exact_intersecting_cells_native(
     return direct_any_touch_intersecting_cells_native(geometry, profile, tile_budget=tile_budget)
 
 
-def exact_intersecting_cells(
-    geometry: BaseGeometry,
-    profile: SpatialProfile,
-) -> CoverageResult:
-    """Calculate resolution-7 membership using the semantic profile."""
-    native = exact_intersecting_cells_native(geometry, profile)
-    return CoverageResult(
-        cells=tuple(h3_int.int_to_str(cell) for cell in native.cells),
-        candidate_cells=native.candidate_cells,
-        repair=native.repair,
-    )
-
-
 def native_parents(cells: np.ndarray, resolution: int) -> np.ndarray:
     """Derive H3 parents with vectorized uint64 operations.
 
@@ -982,8 +857,3 @@ def native_parents(cells: np.ndarray, resolution: int) -> np.ndarray:
     )
 
 
-def res3_parents(res7_cells: Iterable[str]) -> tuple[str, ...]:
-    native = np.fromiter(
-        (h3_int.str_to_int(cell) for cell in res7_cells), dtype=np.uint64
-    )
-    return tuple(h3_int.int_to_str(cell) for cell in np.unique(native_parents(native, 3)))

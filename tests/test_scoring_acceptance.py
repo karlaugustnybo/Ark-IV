@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import tomllib
 import unittest
@@ -21,10 +22,10 @@ from unittest.mock import patch
 
 import duckdb
 import h3
-import pyarrow as pa
 import pyarrow.parquet as pq
 from litestar import Litestar
 from litestar.testing import TestClient
+from shapely.geometry import box, mapping
 
 from ark_pipeline.aggregation.analytical_scores import aggregate_scores
 from ark_pipeline.builders.fine_metrics import (
@@ -34,7 +35,6 @@ from ark_pipeline.builders.fine_metrics import (
 )
 from ark_pipeline.cli.analytical_prepare import build as opportunities
 from ark_pipeline.cli.analytical_prepare import parser as opportunity_parser
-from ark_pipeline.cli.benchmark_pipeline import BOUNDARY_ENV
 from ark_pipeline.cli.crosswalk_refresh import refresh
 from ark_pipeline.cli.dna_prepare import build as dna
 from ark_pipeline.cli.edge_link import run as link_tree
@@ -43,9 +43,11 @@ from ark_pipeline.cli.phylogenetic_prepare import build as phylogenetic
 from ark_pipeline.cli.phylogenetic_prepare import parser as phylogenetic_parser
 from ark_pipeline.cli.scoring_compare import compare
 from ark_pipeline.cli.serving_metadata import main as metadata
-from ark_pipeline.cli.spatial_aggregate import main as aggregate_memberships
-from ark_pipeline.cli.spatial_analytics import build as ranges
+from ark_pipeline.graph.production import BOUNDARY_ENV, publish_analytics
+from ark_pipeline.matrix import analytics
+from ark_pipeline.matrix.zones import build_zones
 from ark_pipeline.runtime.provenance import atomic_json, sha256
+from ark_pipeline.spatial.coverage import load_spatial_profile
 from backend.analysis import analytical_engine, phylogenetic_scenario
 from backend.dna_analysis import completed_dna_scenario, dna_evidence_scenario, load_dna_generation
 from backend.spatial_analysis import (
@@ -54,11 +56,13 @@ from backend.spatial_analysis import (
     source_support_details,
     species_range_details,
 )
-from tests import test_refresh_crosswalk, test_spatial_pipeline
+from tests import test_refresh_crosswalk
+from tests.spatial_fixtures import mixed_source_pack, native_generation
 from tests.test_tile_export import boundary_fixture
 
 HAS_ENGINE = importlib.util.find_spec('dated_complete_tree') is not None
-FAST_PROFILE = Path(__file__).resolve().parents[1] / 'config/spatial_semantics_iucn_richness_v3_fast.toml'
+REPOSITORY = Path(__file__).resolve().parents[1]
+FAST_PROFILE = REPOSITORY / 'config/profiles/richness-v3-fast.toml'
 
 
 def tree_inputs(root: Path, crosswalk: Path) -> tuple[Path, Path]:
@@ -84,7 +88,7 @@ def tree_inputs(root: Path, crosswalk: Path) -> tuple[Path, Path]:
         info = tarfile.TarInfo('ott/taxonomy.tsv')
         info.size = len(raw)
         package.addfile(info, io.BytesIO(raw))
-    engine_pin = tomllib.loads((FAST_PROFILE.parent / 'edge_prototype.toml').read_text())['engine_commit']
+    engine_pin = tomllib.loads((REPOSITORY / 'config/edge_prototype.toml').read_text())['engine_commit']
     config = inputs / 'config.toml'
     config.write_text(f'clade="Mammalia_ott244265"\nengine_commit="{engine_pin}"\n' + ''.join(
         f'\n[[sources]]\nid="{source}"\nfilename="{path.name}"\nrelease="synthetic"\nurl="https://example.invalid/unused"\nsha256="{sha256(path)}"\n'
@@ -108,10 +112,12 @@ def tree_inputs(root: Path, crosswalk: Path) -> tuple[Path, Path]:
 @unittest.skipUnless(shutil.which('tippecanoe'), 'Tippecanoe required for full acceptance artifacts')
 class ScoringAcceptanceTests(unittest.TestCase):
     def test_mixed_fast_generation_to_metadata_scenarios_ranges_and_presets(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            test_spatial_pipeline.SpatialBuildTests()._mixed_source_contract(FAST_PROFILE, self.verify_generation)
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            mixed_source_pack(root)
+            self.verify_generation(root, root / 'out', load_spatial_profile(FAST_PROFILE))
 
-    def verify_generation(self, root: Path, spatial: Path, profile):
+    def verify_generation(self, root: Path, output: Path, profile):
         started = time.monotonic()
         # Retain all registered spatial routes while adding tiny authoritative
         # assessment/taxonomy inputs through the existing matcher fixture.
@@ -145,12 +151,8 @@ class ScoringAcceptanceTests(unittest.TestCase):
         manifest['sources'].update(spatial_sources)
         atomic_json(manifest_path, manifest)
         crosswalk = Path(refresh(root, root / 'crosswalk', memory_limit='256MB', threads=1)['crosswalk'])
-        with contextlib.redirect_stdout(io.StringIO()) as diagnostics:
-            status = aggregate_memberships(['run', '--root', str(root), '--output-root', str(spatial),
-                '--profile', str(FAST_PROFILE), '--scratch-dir', str(root / 'scratch'),
-                '--memory-limit', '256MB', '--threads', '1'])
-        self.assertEqual(status, 0, diagnostics.getvalue())
-        memberships = (spatial / 'serving/current').resolve()
+        generation = native_generation(root, output, profile)
+        memberships = generation['lists_root'].resolve()
         protected = {p: sha256(p) for p in memberships.rglob('*') if p.is_file()}
         self.assertEqual(metadata(['--root', str(root), '--h3-root', str(memberships),
             '--crosswalk', str(crosswalk), '--output-dir', str(root / 'metadata'),
@@ -213,14 +215,27 @@ class ScoringAcceptanceTests(unittest.TestCase):
         preset_args.profile = profile.profile_id
         fine_paths = sorted((memberships / 'res7_merged_parts').glob('*.parquet'))
         with duckdb.connect() as connection:
-            cell = connection.execute('SELECT h3_cell FROM read_parquet(?) LIMIT 1', [list(map(str, fine_paths))]).fetchone()[0]
-        boundary = root / 'jurisdictions.parquet'
-        pq.write_table(pa.table({'h3_index': pa.array([cell], type=pa.uint64()), 'framework': ['adm0'], 'code': ['SYN']}), boundary)
-        range_result = ranges(SimpleNamespace(h3_root=memberships, output_root=root / 'ranges',
-            profile=profile.profile_id, coverage_status='partial', jurisdictions=boundary, weights=None,
-            omissions=None, threads=1, memory_limit='256MB', scratch_dir=root / 'scratch/ranges'))
+            cell = connection.execute('SELECT h3_cell FROM read_parquet(?) LIMIT 1', [list(map(str, fine_paths))]).fetchall()[0][0]
+        # One synthetic zone around one mapped cell, through the graph's zones and analytics stages.
+        latitude, longitude = h3.cell_to_latlng(h3.int_to_str(cell))
+        boundary = root / 'adm0.geojson'
+        boundary.write_text(json.dumps({'type': 'FeatureCollection', 'features': [{
+            'type': 'Feature', 'properties': {'code': 'SYN', 'name': 'Synthetic'},
+            'geometry': mapping(box(longitude - 1e-4, latitude - 1e-4, longitude + 1e-4, latitude + 1e-4))}]}))
+        zone_roots = {'adm0': root / 'zones/adm0'}
+        build_zones(generation['matrix_root'], {'adm0': boundary}, root / 'zones')
+        ranges = root / 'ranges'
+        membership = sha256(memberships / 'receipt.json')
+        range_result = analytics.build(generation['matrix_root'], ranges / 'work', profile=profile.profile_id,
+                                       membership_generation=membership, coverage_status='partial',
+                                       zone_roots=zone_roots)
+        range_result['jurisdiction_memberships'] = analytics.write_jurisdictions(zone_roots,
+                                                                                 ranges / 'jurisdictions.parquet')
+        self.assertEqual(range_result['jurisdiction_memberships'], 1)
+        publish_analytics(ranges, {'schema_version': 2, 'memberships': membership, 'profile': profile.profile_id,
+                                   'coverage_status': 'partial'}, range_result)
         settings = SimpleNamespace(phylogenetic_generation_path=Path(tree_result['generation']),
-            dna_generation_path=Path(dna_result['generation']), spatial_analysis_generation_path=Path(range_result['generation']),
+            dna_generation_path=Path(dna_result['generation']), spatial_analysis_generation_path=ranges,
             membership_generation_path=memberships)
         caches = (analytical_engine, completed_dna_scenario, load_dna_generation, checked_outputs, checked_artifact)
         for cache in caches:
@@ -309,7 +324,7 @@ class ScoringAcceptanceTests(unittest.TestCase):
                 *[value for key in BOUNDARY_ENV for value in ('--' + key.replace('_', '-'), str(boundary))]],
         ]
         for command in commands:
-            result = subprocess.run(command, cwd=FAST_PROFILE.parents[1], env=environment,
+            result = subprocess.run(command, cwd=REPOSITORY, env=environment,
                 text=True, capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         self.assertTrue((base / 'tiles/current/priorities.pmtiles').is_file())

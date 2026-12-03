@@ -267,36 +267,35 @@ export class FineTileCoordinator {
     );
   }
 
-  private async loadGeneration(
+  private loadGeneration(
     generation: number,
     source: FineTileSource,
     visibleIndices: FineTileIndex[],
     guardedIndices: FineTileIndex[]
   ): Promise<void> {
-    this.onLoadingChange(true);
-    try {
+    return this.runGeneration(generation, async () => {
       const tiles = await Promise.all(visibleIndices.map((index) => this.loadTile(source, index)));
       if (this.disposed || generation !== this.generation) return;
       this.commit(source.key, visibleIndices, tiles);
       await this.loadAndCommitGuard(generation, source, guardedIndices);
-    } catch (reason) {
-      if (!this.disposed && generation === this.generation) {
-        this.requestedSignature = '';
-        this.onError(reason);
-      }
-    } finally {
-      if (generation === this.generation) this.onLoadingChange(false);
-    }
+    });
   }
 
-  private async publishGuard(
+  private publishGuard(
     generation: number,
     source: FineTileSource,
     indices: FineTileIndex[]
   ): Promise<void> {
+    return this.runGeneration(generation, () =>
+      this.loadAndCommitGuard(generation, source, indices)
+    );
+  }
+
+  /** Reports loading and errors for `work`, ignoring outcomes of superseded generations. */
+  private async runGeneration(generation: number, work: () => Promise<void>): Promise<void> {
     this.onLoadingChange(true);
     try {
-      await this.loadAndCommitGuard(generation, source, indices);
+      await work();
     } catch (reason) {
       if (!this.disposed && generation === this.generation) {
         this.requestedSignature = '';

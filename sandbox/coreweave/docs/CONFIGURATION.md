@@ -1,6 +1,6 @@
 # Explicit payload and execution configuration
 
-`full_run.py`, `profile_benchmark.py`, and `probe.py` share a local-plan-first
+`full_run.py` and `probe.py` share a local-plan-first
 interface. Use `--help` for every required argument. Planning requires no SDK,
 credentials, provider query, upload or compute. `--run` explicitly requests the configured
 allocation and transfers the exact reviewed bundle.

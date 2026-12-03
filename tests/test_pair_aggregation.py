@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import contextlib
-import io
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,13 +17,7 @@ from ark_pipeline.aggregation.species_lists import (
     export_serving_lists,
     write_receipt,
 )
-from ark_pipeline.cli.spatial_aggregate import aggregation_status, main
-from ark_pipeline.cli.spatial_pairs import build
 from ark_pipeline.runtime.provenance import sha256
-from ark_pipeline.spatial.coverage import load_spatial_profile
-from tests import test_spatial_pipeline as spatial_fixtures
-
-RICHNESS_PROFILE_PATH = spatial_fixtures.RICHNESS_PROFILE_PATH
 
 
 def pairs_table(rows):
@@ -121,37 +112,6 @@ class PairAggregationTests(unittest.TestCase):
             resumed = self.export(root, inputs, version=2)
             self.assertEqual(resumed["reused_partitions"], 6)
             self.assertNotEqual(current.resolve(), previous)
-
-    def test_command_builds_from_verified_pairs_and_detects_stale_sources(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            spatial_fixtures.SpatialBuildTests()._data_pack(root)
-            output = root / "derived"
-            profile = load_spatial_profile(RICHNESS_PROFILE_PATH)
-            build(root, output, profile, set(), force=False, workers=1)
-            before = aggregation_status(root, output, profile)
-            self.assertEqual(before["serving_lists"], "missing")
-            self.assertEqual(before["relations"], "not-required-for-direct-aggregation")
-            self.assertEqual(before["next_command"], "just data-aggregate")
-            args = ["--root", str(root), "--output-root", str(output), "--profile", str(RICHNESS_PROFILE_PATH),
-                    "--memory-limit", "128MB", "--threads", "1", "--scratch-dir", str(root / "scratch")]
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(main(args), 0)
-                self.assertEqual(main(args), 0)
-            self.assertEqual(json.loads((output / "aggregation-report.json").read_text())["status"], "reused")
-            status = aggregation_status(root, output, profile)
-            self.assertEqual(status["serving_lists"], "present-unverified")
-            self.assertEqual(status["relations"], "not-required-for-direct-aggregation")
-            manifest_path = root / "acquisition/current.json"
-            manifest = json.loads(manifest_path.read_text())
-            manifest["sources"]["iucn-spatial"]["release"] = "changed"
-            manifest_path.write_text(json.dumps(manifest))
-            previous = (output / "serving/current").resolve()
-            with contextlib.redirect_stdout(io.StringIO()) as captured:
-                self.assertEqual(main(args), 1)
-            self.assertIn("source or code is stale", captured.getvalue())
-            self.assertEqual((output / "serving/current").resolve(), previous)
-            self.assertEqual(aggregation_status(root, output, profile)["aggregation"], "blocked-by-archives")
 
 
 if __name__ == "__main__":

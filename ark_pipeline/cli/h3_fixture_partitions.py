@@ -20,7 +20,7 @@ import pyarrow.parquet as pq
 import shapely
 
 from ark_pipeline.cli.h3_cover_pilot import COVER_SCHEMA, expand_cover
-from ark_pipeline.cli.spatial_pairs import (
+from ark_pipeline.cli.spatial_sources import (
     DEFAULT_PROFILE,
     PAIR_SCHEMA,
     exclusion_reason_values,
@@ -62,7 +62,7 @@ def _identity(fixture: Path, profile_path: Path) -> dict:
             [
                 Path(__file__),
                 ROOT / "ark_pipeline/spatial/coverage.py",
-                ROOT / "ark_pipeline/cli/spatial_pairs.py",
+                ROOT / "ark_pipeline/cli/spatial_sources.py",
                 ROOT / "ark_pipeline/cli/h3_cover_pilot.py",
             ]
         ),

@@ -15,13 +15,46 @@ from ark_pipeline.builders.fine_metrics import configure_connection
 from ark_pipeline.builders.fine_metrics import parser as metric_parser
 from ark_pipeline.cli.serving_prepare import main, parser, preparation_plan
 from ark_pipeline.cli.serving_tiles import parser as tile_parser
-from ark_pipeline.cli.spatial_pairs import build_parser as spatial_parser
+from ark_pipeline.matrix.parallel import ordered_map
 from ark_pipeline.runtime.resources import (
+    byte_size,
     configure_duckdb,
     configured_count,
     effective_limits,
     resolve_resources,
 )
+
+
+def _interval(task: tuple[str, int, int]) -> tuple[float, float]:
+    import time
+
+    started = time.monotonic()
+    time.sleep(0.2)
+    return started, time.monotonic()
+
+
+class MemoryBudgetTests(unittest.TestCase):
+    def test_byte_size(self):
+        self.assertEqual(byte_size("4GB"), 4 * 2**30)
+        self.assertEqual(byte_size("1.5gib"), 3 * 2**29)
+        self.assertEqual(byte_size("512M"), 512 * 2**20)
+        self.assertEqual(byte_size("1000"), 1000)
+        with self.assertRaises(ValueError):
+            byte_size("0GB")
+
+    def test_tasks_in_flight_stay_under_the_budget(self):
+        # Costs 6 + 6 exceed the budget of 10, so the two large tasks never overlap;
+        # an oversized task still runs, alone, and results keep task order.
+        tasks = [("a", 0, 6), ("b", 1, 6), ("c", 2, 3), ("d", 3, 3), ("e", 4, 20)]
+        results = list(ordered_map(_interval, tasks, 4, window=4, cost=lambda task: task[2], budget=10))
+        self.assertEqual([task for task, _, _ in results], tasks)
+        spans = {task[0]: result for task, result, _ in results}
+
+        def overlap(left: str, right: str) -> bool:
+            return spans[left][0] < spans[right][1] and spans[right][0] < spans[left][1]
+
+        self.assertFalse(overlap("a", "b"))
+        self.assertFalse(any(overlap("e", other) for other in "abcd"))
 
 
 class PipelineResourceTests(unittest.TestCase):
@@ -74,7 +107,7 @@ class PipelineResourceTests(unittest.TestCase):
         with patch.dict("os.environ", {"PIPELINE_WORKERS": "auto", "DUCKDB_THREADS": "1"}, clear=True):
             _, environment = preparation_plan(parser().parse_args(["--workers", "4"]))
             with patch.dict("os.environ", environment):
-                spatial = spatial_parser().parse_args(["build"])
+                spatial = resolve_resources()
                 metric = metric_parser().parse_args([
                     "aggregate", "--parts-dir", "/tmp/parts", "--species", "/tmp/species",
                     "--species-systems", "/tmp/systems", "--output-dir", "/tmp/out", "--scratch-dir", "/tmp/scratch",
@@ -84,8 +117,8 @@ class PipelineResourceTests(unittest.TestCase):
                 ])
                 with duckdb.connect() as connection:
                     configure_duckdb(connection)
-                    self.assertEqual(connection.execute("SELECT current_setting('threads')").fetchone()[0], 4)
-        self.assertEqual(spatial.workers, 4)
+                    self.assertEqual(connection.execute("SELECT current_setting('threads')").fetchall()[0][0], 4)
+        self.assertEqual(spatial.spatial_workers, 4)
         self.assertEqual((metric.workers, metric.threads), (4, 1))
         self.assertEqual((tiles.tile_threads, tiles.threads), (4, 1))
 
@@ -95,7 +128,7 @@ class PipelineResourceTests(unittest.TestCase):
             self.assertEqual(configured_count("DUCKDB_THREADS"), 3)
             self.assertEqual(configured_count("RES7_THREADS", default=1), 1)
             with patch.dict("os.environ", {"SPATIAL_WORKERS": "2"}):
-                self.assertEqual(spatial_parser().parse_args(["build"]).workers, 2)
+                self.assertEqual(resolve_resources().spatial_workers, 2)
 
     def test_metric_arrow_pool_obeys_per_worker_thread_limit(self) -> None:
         previous = pa.cpu_count()
@@ -103,7 +136,7 @@ class PipelineResourceTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temporary, duckdb.connect() as connection:
                 configure_connection(connection, scratch_dir=Path(temporary), memory_limit="128MB", threads=1)
                 self.assertEqual(pa.cpu_count(), 1)
-                self.assertEqual(connection.execute("SELECT current_setting('threads')").fetchone()[0], 1)
+                self.assertEqual(connection.execute("SELECT current_setting('threads')").fetchall()[0][0], 1)
         finally:
             pa.set_cpu_count(previous)
 
@@ -113,21 +146,21 @@ class PipelineResourceTests(unittest.TestCase):
         }), duckdb.connect() as first, duckdb.connect() as second:
             configure_duckdb(first, threads=1)
             configure_duckdb(second, threads=1, memory_limit='256MB')
-            self.assertEqual(first.execute("SELECT current_setting('memory_limit')").fetchone()[0], '122.0 MiB')
-            self.assertEqual(second.execute("SELECT current_setting('memory_limit')").fetchone()[0], '244.1 MiB')
-            paths = [Path(c.execute("SELECT current_setting('temp_directory')").fetchone()[0])
+            self.assertEqual(first.execute("SELECT current_setting('memory_limit')").fetchall()[0][0], '122.0 MiB')
+            self.assertEqual(second.execute("SELECT current_setting('memory_limit')").fetchall()[0][0], '244.1 MiB')
+            paths = [Path(c.execute("SELECT current_setting('temp_directory')").fetchall()[0][0])
                      for c in (first, second)]
             self.assertNotEqual(*paths)
-            self.assertTrue(all(path.is_dir() and path.is_relative_to(temporary) for path in paths))
+            self.assertTrue(all(path.is_dir() and path.is_relative_to(Path(temporary).resolve()) for path in paths))
 
     def test_invalid_counts_fail_before_acquisition_or_builds(self) -> None:
         with patch("ark_pipeline.cli.serving_prepare.subprocess.run") as run, \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             for flag in ("--workers", "--spatial-workers", "--metric-workers", "--duckdb-threads", "--metric-threads", "--tile-threads", "--tile-duckdb-threads"):
                 with self.subTest(flag=flag), self.assertRaises(SystemExit):
-                    main([flag, "0", "--acquire", "download"])
+                    main([flag, "0", "--acquire"])
             with patch.dict("os.environ", {"PIPELINE_WORKERS": "-1"}):
-                self.assertEqual(main(["--acquire", "download"]), 1)
+                self.assertEqual(main(["--acquire"]), 1)
             run.assert_not_called()
 
 

@@ -9,7 +9,7 @@ import math
 import time
 from pathlib import Path
 
-from ark_pipeline.cli.benchmark_pipeline import SIZE_BREAKS, row_policy, source_scan
+from ark_pipeline.cli.benchmark_sample import SIZE_BREAKS, row_policy, source_scan
 from ark_pipeline.runtime.provenance import atomic_json, sha256
 from ark_pipeline.spatial.coverage import load_spatial_profile
 

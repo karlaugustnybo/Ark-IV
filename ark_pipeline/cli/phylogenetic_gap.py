@@ -364,7 +364,7 @@ def run(args):
             row["redlist_category"]
             if (
                 str(row.get("assessment_sis_id")) == str(row["iucn_sis_id"])
-                and re.search(r"\bGlobal\b", row.get("scopes") or "", re.I)
+                and re.search(r"\bGlobal\b", row.get("scopes") or "", re.IGNORECASE)
                 and "subpopulation" not in row["iucn_scientific_name"].lower()
             )
             else None

@@ -1,5 +1,9 @@
 # Spatial analytics optimization — 27 October 2026
 
+*Historical. The SQL builder measured here is now a test reference; production
+runs the matrix `zones` and `spatial_analytics` stages, and the `--only-stage`
+replay was retired with the old benchmark runner on 14 November.*
+
 The benchmark now executes the production spatial-analytics path: mapped-cell
 jurisdiction intersections, cell areas, species range denominators and
 stewardship aggregation. Iterations use `--only-stage spatial_analytics` against

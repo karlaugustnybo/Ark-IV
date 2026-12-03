@@ -242,11 +242,11 @@ class IucnMetadataTests(unittest.TestCase):
             self.assertEqual(
                 connection.execute(
                     "SELECT gbif_accepted_id,species_name,iucn_assessment_id,redlist_category,has_dna_species_level,metadata_status FROM species"
-                ).fetchone(),
+                ).fetchall()[0],
                 ("1", "Verified species", "10", "Vulnerable", False, "assessed"),
             )
             self.assertEqual(
-                connection.execute("SELECT count(*) FROM species_systems").fetchone()[0], 1
+                connection.execute("SELECT count(*) FROM species_systems").fetchall()[0][0], 1
             )
 
     def test_incomplete_intake_cannot_be_used_by_pipeline(self):
@@ -291,13 +291,13 @@ class IucnMetadataTests(unittest.TestCase):
                 connection.execute(
                     "SELECT count(*) FROM read_parquet(?)",
                     [str(output / "species_systems.parquet")],
-                ).fetchone()[0],
+                ).fetchall()[0][0],
                 2,
             )
             self.assertEqual(
                 connection.execute(
                     "SELECT iucn_assessment_id FROM read_parquet(?)",
                     [str(source / "species.parquet")],
-                ).fetchone()[0],
+                ).fetchall()[0][0],
                 None,
             )

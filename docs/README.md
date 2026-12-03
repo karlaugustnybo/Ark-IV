@@ -42,10 +42,11 @@ stage-based CLI names and artifact-based builders.
 - [Spatial hierarchy and simplification](performance/spatial_hierarchy_and_simplification_benchmark.md)
 - [25 October FAST continuation event analysis](performance/2026-10-25_fast_run_events.md)
 - [Spatial analytics optimization and stage-only cloud benchmarks](performance/spatial_analytics_optimization.md)
+- [Read-only cluster resource probe](performance/modi_access_probe_2026-09-23.md)
 
 Historical profiling harnesses and raw reports mentioned in these documents are
 kept under local-only `archive/research/`, not in the GitHub code release. Current
-validation lives in `tests/`; use `just data-benchmark` for new end-to-end timings.
+validation lives in `tests/`; use `just data-benchmark OUTPUT` for new end-to-end timings.
 
 Optional research: [dated-tree, EDGE and phylogenetic gaps](pipeline/09_edge_prototype.md).
 Optional headless enrichment: [scoring/evidence implementation](pipeline/11_scoring_implementation.md)
@@ -70,5 +71,6 @@ the roadmap and serving guide.
 - [Scoring, evidence and compact map output plan](pipeline/10_phylogenetic_scoring_plan.md)
 - [GBIF–IUCN concordance proposal](GBIF%E2%80%93IUCN%20Concordance%20Extension%20Idea.md)
 - [Pipeline redesign proposal](pipeline/redesign.md)
+- [Pipeline redesign progress](pipeline/redesign_progress.md)
 - [Remaining performance hypotheses](performance/next_large_gains.md)
 - [Optimization evaluation method](performance/pipeline_optimization.md)

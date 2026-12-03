@@ -140,7 +140,7 @@ def validate_crosswalk(
         FROM crosswalk
         """,
         [str(path)],
-    ).fetchone()
+    ).fetchall()[0]
     keys = ("rows", "null_mappings", "duplicate_source_rows", "many_to_one_targets")
     stats = dict(zip(keys, map(int, row), strict=True))
     failures = {key: value for key, value in stats.items() if key != "rows" and value}
@@ -191,7 +191,7 @@ def inspect_h3_input(
             FROM read_parquet(?)
             """,
             [str(path)],
-        ).fetchone()
+        ).fetchall()[0]
         keys = (
             "cells", "relationships", "null_h3_cells", "null_lists",
             *(("cells_with_duplicate_ids", "duplicate_h3_cells") if deep else ()),
@@ -217,7 +217,7 @@ def inspect_h3_input(
             FROM read_parquet(?)
             """,
             [resolution, str(path)],
-        ).fetchone()
+        ).fetchall()[0]
         keys = (
             "cells", "relationships", "null_h3_cells", "null_lists",
             "wrong_resolution_cells",
@@ -267,7 +267,7 @@ def build_h3_table(
             SELECT
                 CAST(h3_index AS VARCHAR) AS h3_index,
                 list_transform(
-                    gbif_accepted_ids, item -> CAST(item AS VARCHAR)
+                    gbif_accepted_ids, lambda item: CAST(item AS VARCHAR)
                 ) AS gbif_ids
             FROM read_parquet(?)
             """,
@@ -311,7 +311,7 @@ def build_h3_table(
                 SELECT
                     lower(to_hex(h3_cell)) AS h3_index,
                     list_transform(
-                        species_ids, item -> CAST(item AS VARCHAR)
+                        species_ids, lambda item: CAST(item AS VARCHAR)
                     ) AS gbif_ids
                 FROM read_parquet(?)
                 """,
@@ -353,7 +353,7 @@ def build_h3_table(
             )
             SELECT * FROM mapped
             """,
-        ).fetchone()
+        ).fetchall()[0]
         report = {
             "source_cells": inspection["cells"],
             "source_relationships": inspection["relationships"],
@@ -483,7 +483,7 @@ def validate_source_database(
             HAVING count(*) > 1
         )
         """
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     if duplicate_species:
         failures.append(f"SpecInfo contains {duplicate_species} duplicate IDs")
 
@@ -508,7 +508,7 @@ def validate_source_database(
             FROM expanded
             LEFT JOIN SpecInfo species USING (gbif_accepted_id)
             """
-        ).fetchone()
+        ).fetchall()[0]
         keys = (
             "normalized_relationships", "relationships_with_species_metadata",
             "normalized_cells", "cells_with_species_metadata",
@@ -598,6 +598,7 @@ def build_database(
 
     crosswalk_stats = None
     scratch = target.with_name(f"{target.name}.building")
+    target.parent.mkdir(parents=True, exist_ok=True)
     if scratch.exists():
         scratch.unlink()
     connection = duckdb.connect(str(scratch))
@@ -647,7 +648,6 @@ def build_database(
         stop_query_monitor()
         connection.close()
 
-    target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         backup = target.with_name(f"{target.stem}_backup{target.suffix}")
         shutil.copy2(target, backup)

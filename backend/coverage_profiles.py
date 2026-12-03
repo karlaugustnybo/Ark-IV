@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import json
-import os
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Literal, get_args
 from urllib.parse import parse_qs
-
-from litestar.middleware.base import AbstractMiddleware
 
 from backend.config import Settings, get_settings
 
-PROFILE_IDS = ("resident", "with-passage")
-LABELS = {"resident": "Default seasons", "with-passage": "Include passage"}
+# One profile per served dataset. `resident` and `with-passage` are IUCN range
+# matrices with different seasonal semantics; `gbif` and `combined` are the
+# occurrence membership views (`ark_pipeline.occurrences.membership`) built
+# over the resident species dimension.
+ProfileId = Literal["resident", "with-passage", "gbif", "combined"]
+PROFILE_IDS: tuple[ProfileId, ...] = get_args(ProfileId)
+LABELS = {"resident": "Default seasons", "with-passage": "Include passage",
+          "gbif": "GBIF records", "combined": "IUCN + GBIF"}
+MEMBERSHIP_SOURCES = {"resident": "iucn", "with-passage": "iucn", "gbif": "gbif", "combined": "combined"}
 current_profile: ContextVar[str] = ContextVar("coverage_profile", default="resident")
 current_settings: ContextVar[Settings | None] = ContextVar("coverage_settings", default=None)
 
@@ -43,39 +48,40 @@ def load_profiles(default: Settings) -> dict[str, Settings]:
             config_path = path.parent / config_path
         config = validate_config(config_path)
         if "EXPORT_DIR" not in config["environment"]:
-            raise ValueError("Coverage profile requires matching PostgreSQL exports")
+            raise ValueError("Coverage profile requires matching serving exports")
         metadata = json.loads(Path(config["environment"]["MAP_METADATA_PATH"]).read_text())
         seasons = metadata.get("spatial_semantics", {}).get("seasonality")
         if key == "with-passage" and (not seasons or set(seasons) != {1, 2, 3, 4, 5}):
             raise ValueError(
                 "Passage profile must be built with migration-inclusive spatial semantics"
             )
-        if key == "resident" and set(seasons or []) != {1, 2, 3, 5}:
-            raise ValueError("Resident profile must declare default seasonal semantics")
+        if key != "with-passage" and set(seasons or []) != {1, 2, 3, 5}:
+            raise ValueError(f"{key} profile must declare default seasonal semantics")
+        if metadata.get("membership_source", "iucn") != MEMBERSHIP_SOURCES[key]:
+            raise ValueError(f"{key} profile must serve {MEMBERSHIP_SOURCES[key]} membership")
         reject_benchmark_bundle(config_path, config)
-        # Profile selection must encompass SQL membership and score calculation,
-        # not just the visible tile archive. Credentials remain in environment.
-        database = os.environ.get(record["database_url_env"])
-        if not database:
-            raise ValueError(f"Missing database environment variable for {key}")
+        # Profile selection must encompass membership and score calculation,
+        # not just the visible tile archive: each profile loads its own exports.
         values = default.model_dump()
         # Spatial analytics and source support must be configured for each
         # profile; inheriting the resident paths would mix seasonal populations.
-        values.update(spatial_analysis_generation_path=None, membership_generation_path=None)
+        values.update(spatial_analysis_generation_path=None, membership_generation_path=None,
+                      gap_metrics_generation_path=None)
         values.update({name.lower(): value for name, value in config["environment"].items()})
-        values["database_url"] = database
         result[key] = Settings(_env_file=None, **values)
     if "resident" not in result:
         raise ValueError("A resident coverage profile is required")
-    if (
-        "with-passage" in result
-        and result["with-passage"].database_url == result["resident"].database_url
-    ):
-        raise ValueError("Coverage profiles must use separate serving databases")
+    if len({profile.export_dir for profile in result.values()}) != len(result):
+        raise ValueError("Coverage profiles must use separate serving exports")
     return result
 
 
-class CoverageProfileMiddleware(AbstractMiddleware):
+class CoverageProfileMiddleware:
+    """Plain ASGI middleware; Litestar calls the class with the next app."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)

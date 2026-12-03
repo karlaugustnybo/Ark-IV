@@ -1,24 +1,38 @@
-import { withCoverageProfile } from './coverageProfile';
-import { goto } from '$app/navigation';
-import { preloadMapBundle } from './mapBundle';
+import { preloadCode } from '$app/navigation';
+import { prefetchMapData, preloadMapBundle } from './mapBundle';
 
 /**
- * Keep the first map navigation on the current page until the shared global
- * res3 snapshot is parsed. Subsequent navigations reuse the same promise and
- * complete immediately.
+ * Start everything the map route needs: its code chunk, MapLibre's workers and
+ * the shared res3 bundle. Map links navigate immediately and the page shows its own loading
+ * state, so warming only shortens that state; it never delays the click.
  */
-export function navigateToPreloadedMap(event: MouseEvent): void {
-  if (
-    event.defaultPrevented ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.shiftKey ||
-    event.altKey
-  )
-    return;
-  event.preventDefault();
-  void preloadMapBundle()
-    .catch(() => null)
-    .then(() => goto(withCoverageProfile('/map')));
+export function warmMap(): void {
+  void preloadCode('/map').catch(() => {});
+  void import('./mapLibreRuntime').then(({ prewarmMapLibre }) => prewarmMapLibre()).catch(() => {});
+  void preloadMapBundle().catch(() => {});
+}
+
+function prefetchMap(): void {
+  void preloadCode('/map').catch(() => {});
+  void prefetchMapData().catch(() => {});
+}
+
+/**
+ * Once the current page is idle, fetch the map's code and data into the HTTP cache,
+ * except on slow or save-data connections. Decoding (~150 MB of heap) waits for
+ * map intent, so pages that never open the map stay light.
+ */
+export function warmMapInIdleTime(): () => void {
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }
+  ).connection;
+  if (connection?.saveData || connection?.effectiveType === '2g') return () => {};
+  if ('requestIdleCallback' in window) {
+    const id = window.requestIdleCallback(prefetchMap, { timeout: 1_500 });
+    return () => window.cancelIdleCallback(id);
+  }
+  const id = globalThis.setTimeout(prefetchMap, 400);
+  return () => globalThis.clearTimeout(id);
 }

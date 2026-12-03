@@ -1,6 +1,6 @@
 <script lang="ts">
-  import SpeciesTable from '$lib/components/SpeciesTable.svelte';
-  import TableFilters from '$lib/components/TableFilters.svelte';
+  import SpeciesTable from '#lib/components/SpeciesTable.svelte';
+  import TableFilters from '#lib/components/TableFilters.svelte';
 </script>
 
 <svelte:head><title>Species table · Ark-IV</title></svelte:head>

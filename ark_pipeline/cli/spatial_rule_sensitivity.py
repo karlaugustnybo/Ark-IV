@@ -54,7 +54,7 @@ from h3ronpy.vector import cells_to_coordinates
 from shapely import affinity
 from shapely.geometry import box
 
-from ark_pipeline.cli.spatial_pairs import REPOSITORY_ROOT, exclusion_reason_values
+from ark_pipeline.cli.spatial_sources import REPOSITORY_ROOT, exclusion_reason_values
 from ark_pipeline.robustness import compare_scenarios
 from ark_pipeline.runtime.benchmark_estimates import SIZE_BREAKS
 from ark_pipeline.spatial.census import census_bounds, iter_census_batches
@@ -73,8 +73,8 @@ from ark_pipeline.spatial.coverage import (
     unwrap_antimeridian,
 )
 
-CORRECT_PROFILE = REPOSITORY_ROOT / "config/spatial_semantics_iucn_richness_v3_partial_basins.toml"
-FAST_PROFILE = REPOSITORY_ROOT / "config/spatial_semantics_iucn_richness_v3_fast_partial_basins.toml"
+CORRECT_PROFILE = REPOSITORY_ROOT / "config/profiles/richness-v3-partial-basins.toml"
+FAST_PROFILE = REPOSITORY_ROOT / "config/profiles/richness-v3-fast-partial-basins.toml"
 REFERENCE = "any_touch"
 RULES = ("any_touch", "centroid", "overlap_10", "overlap_25", "any_touch_simplified", "fast_simplified")
 THRESHOLDS = {"overlap_10": 0.10, "overlap_25": 0.25}
@@ -374,7 +374,7 @@ def measure(census_path: Path, output: Path, workers: int, per_bin: int, large_p
     """Run tasks in killable processes; finished task files make reruns resume."""
     output.mkdir(parents=True, exist_ok=True)
     tasks = select_tasks(pq.read_table(census_path).to_pylist(), per_bin, large_per_bin, WINDOWS)
-    (output / "tasks.json").write_text(json.dumps([{k: v for k, v in t.items()} for t in tasks], default=float))
+    (output / "tasks.json").write_text(json.dumps([dict(t) for t in tasks], default=float))
     pending = [t for t in tasks if not (output / f"{t['id']}.json").exists()]
     context, running, counts = multiprocessing.get_context("fork"), {}, {"timeout": 0, "skipped": 0}
     print(f"tasks {len(tasks)} pending {len(pending)}", flush=True)

@@ -3,10 +3,8 @@
   import ScoringControls from './ScoringControls.svelte';
   import BoundaryFilter from './BoundaryFilter.svelte';
 
-  let { showMapOptions = true, sidebar = false } = $props<{
-    showMapOptions?: boolean;
-    sidebar?: boolean;
-  }>();
+  let { showMapOptions = true, sidebar = false }: { showMapOptions?: boolean; sidebar?: boolean } =
+    $props();
 </script>
 
 <div class={['sliders-wrapper', { 'is-sidebar': sidebar }]}>

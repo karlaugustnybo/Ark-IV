@@ -15,17 +15,18 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore")
 
     coverage_profiles_path: Path | None = None
+    # ARK concept registry (`ark concepts update`); the API identifies species by its IDs.
+    concept_registry_path: Path | None = None
     phylogenetic_generation_path: Path | None = None
     dna_generation_path: Path | None = None
     spatial_analysis_generation_path: Path | None = None
     membership_generation_path: Path | None = None
-    database_url: str = "postgresql://ark:ark@127.0.0.1:5432/ark_iv"
+    gap_metrics_generation_path: Path | None = None
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     api_workers: int = 1
-    db_pool_min_size: int = 1
-    db_pool_max_size: int = 5
-    load_expanded_cell_species: bool = False
+    # DuckDB threads per loaded serving store; requests run on Litestar's thread pool.
+    serving_threads: int = 4
     frontend_origin: str = "http://127.0.0.1:5173"
     data_dir: Path = ROOT / "data"
     source_duckdb_path: Path = ROOT / "data" / "Ark-IV.duckdb"
@@ -84,10 +85,12 @@ class Settings(BaseSettings):
 
     @field_validator(
         "coverage_profiles_path",
+        "concept_registry_path",
         "phylogenetic_generation_path",
         "dna_generation_path",
         "spatial_analysis_generation_path",
         "membership_generation_path",
+        "gap_metrics_generation_path",
         "h3_id_crosswalk_path",
         "res7_parts_dir",
         "res7_aggregate_parts_dir",
@@ -101,10 +104,12 @@ class Settings(BaseSettings):
 
     @field_validator(
         "coverage_profiles_path",
+        "concept_registry_path",
         "phylogenetic_generation_path",
         "dna_generation_path",
         "spatial_analysis_generation_path",
         "membership_generation_path",
+        "gap_metrics_generation_path",
         "h3_id_crosswalk_path",
         "res7_parts_dir",
         "res7_aggregate_parts_dir",

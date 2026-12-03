@@ -39,7 +39,7 @@ handled events alone. Place filters, weights and selections remain shared across
 routes; Reset all clears table filters and spatial scope.
 
 The map/sidebar and colour/search controls adapt to narrow viewports and respect
-reduced motion. `/methodology` explains evidence and uncertainty; the existing
-`/about-data` route remains available for older links. The code release does not
+reduced motion. `/methodology` explains evidence and uncertainty; older `/about-data`
+links redirect there. The code release does not
 include real serving data, and this UI does not grant redistribution rights.
 See [data policy](../DATA_POLICY.md) and [methodology](../methodology.md).

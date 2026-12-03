@@ -72,7 +72,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/species/{gbif_accepted_id}/assessment": {
+    "/api/species/{ark_id}/assessment": {
         parameters: {
             query?: never;
             header?: never;
@@ -174,7 +174,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/species/{gbif_accepted_id}/cells": {
+    "/api/species/{ark_id}/cells": {
         parameters: {
             query?: never;
             header?: never;
@@ -241,7 +241,7 @@ export interface components {
         };
         /** CellSpeciesRow */
         CellSpeciesRow: {
-            gbif_accepted_id: string;
+            ark_id: number;
             iucn_sis_id: string | null;
             iucn_assessment_id: string | null;
             gbif_taxon_id: string | null;
@@ -254,6 +254,10 @@ export interface components {
             metadata_status: string;
             spatial_redlist_category?: string | null;
             iucn_assessment_latest?: boolean | null;
+            gap_contribution_myr?: number | null;
+            range_cells?: number | null;
+            range_point_only?: boolean | null;
+            phylogenetic_status?: string | null;
         };
         /** CellStats */
         CellStats: {
@@ -282,13 +286,15 @@ export interface components {
         };
         /** CoverageProfile */
         CoverageProfile: {
-            id: string;
+            /** @enum {string} */
+            id: "resident" | "with-passage" | "gbif" | "combined";
             label: string;
             available: boolean;
         };
         /** CoverageProfilesResponse */
         CoverageProfilesResponse: {
-            selected: string;
+            /** @enum {string} */
+            selected: "resident" | "with-passage" | "gbif" | "combined";
             profiles: components["schemas"]["CoverageProfile"][];
         };
         /** DnaPage */
@@ -421,7 +427,7 @@ export interface components {
         };
         /** SpeciesCellsResponse */
         SpeciesCellsResponse: {
-            gbif_accepted_id: string;
+            ark_id: number;
             species_name: string;
             resolution: number;
             cells?: string[];
@@ -444,7 +450,7 @@ export interface components {
         };
         /** SpeciesRow */
         SpeciesRow: {
-            gbif_accepted_id: string;
+            ark_id: number;
             iucn_sis_id: string | null;
             iucn_assessment_id: string | null;
             gbif_taxon_id: string | null;
@@ -461,6 +467,7 @@ export interface components {
             iucn_assessment_latest?: boolean | null;
             gap_myr?: number | null;
             gap_upper_myr?: number | null;
+            gap_share_upper_myr?: number | null;
             edge2_myr_median?: number | null;
             edge2_myr_p025?: number | null;
             edge2_myr_p975?: number | null;
@@ -471,7 +478,7 @@ export interface components {
         };
         /** SpeciesSuggestion */
         SpeciesSuggestion: {
-            gbif_accepted_id: string;
+            ark_id: number;
             species_name: string;
             family: string;
         };
@@ -516,7 +523,7 @@ export interface operations {
                 per_page?: number;
                 species_id?: string | null;
                 expected_scenario?: string | null;
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path?: never;
@@ -566,7 +573,7 @@ export interface operations {
                 nt?: number;
                 dd?: number;
                 lc?: number;
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path?: never;
@@ -603,7 +610,7 @@ export interface operations {
     getSourceSupportDetails: {
         parameters: {
             query?: {
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path: {
@@ -644,7 +651,7 @@ export interface operations {
             query?: {
                 page?: number;
                 per_page?: number;
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path: {
@@ -683,11 +690,11 @@ export interface operations {
     getAssessmentDetails: {
         parameters: {
             query?: {
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path: {
-                gbif_accepted_id: string;
+                ark_id: number;
             };
             cookie?: never;
         };
@@ -722,7 +729,7 @@ export interface operations {
     getCoverageProfiles: {
         parameters: {
             query?: {
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path?: never;
@@ -759,7 +766,7 @@ export interface operations {
     getHealth: {
         parameters: {
             query?: {
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path?: never;
@@ -796,7 +803,7 @@ export interface operations {
     getStats: {
         parameters: {
             query?: {
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path?: never;
@@ -834,8 +841,8 @@ export interface operations {
         parameters: {
             query?: {
                 search?: string;
-                sort?: string;
-                order?: string;
+                sort?: "species_name" | "family" | "redlist_category" | "threat_score" | "dna_level" | "unsequenced_myr" | "unsequenced_myr_upper" | "unsequenced_myr_share" | "edge2" | "range_cells" | "priority";
+                order?: "asc" | "desc";
                 page?: number;
                 per_page?: number;
                 cr?: number;
@@ -849,7 +856,6 @@ export interface operations {
                 fam?: number;
                 gdd?: number;
                 samp?: number;
-                cov?: number;
                 redlist?: string;
                 dna?: string;
                 systems?: string;
@@ -858,10 +864,10 @@ export interface operations {
                 municipality?: string;
                 eez?: string;
                 conservation_framework?: string;
-                score?: "buckets" | "expected-loss" | "expected-loss-upper";
+                score?: "buckets" | "expected-loss" | "expected-loss-upper" | "expected-loss-share";
                 range_rarity?: boolean;
                 include_point_only?: boolean;
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path?: never;
@@ -900,7 +906,7 @@ export interface operations {
             query?: {
                 search?: string;
                 limit?: number;
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path?: never;
@@ -939,11 +945,11 @@ export interface operations {
             query?: {
                 resolution?: number;
                 include_passage?: boolean;
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path: {
-                gbif_accepted_id: string;
+                ark_id: number;
             };
             cookie?: never;
         };
@@ -980,7 +986,7 @@ export interface operations {
             query?: {
                 resolution?: number;
                 system?: string;
-                coverage_profile?: "resident" | "with-passage";
+                coverage_profile?: "resident" | "with-passage" | "gbif" | "combined";
             };
             header?: never;
             path: {

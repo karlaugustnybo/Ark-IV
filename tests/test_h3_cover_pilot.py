@@ -33,7 +33,7 @@ class H3CoverPilotTests(unittest.TestCase):
 
     def test_boundary_dateline_and_polar_covers_match_exact_kernel(self) -> None:
         profile = load_spatial_profile(
-            Path(__file__).resolve().parents[1] / "config/spatial_semantics_any_touch_v2.toml"
+            Path(__file__).resolve().parents[1] / "config/profiles/any-touch-v2.toml"
         )
         edge_cell = h3.latlng_to_cell(55.6761, 12.5683, 7)
         geometries = (
@@ -69,7 +69,7 @@ class H3CoverPilotTests(unittest.TestCase):
             }
             pq.write_table(pa.Table.from_pylist([row]), fixture)
             profile = (
-                Path(__file__).resolve().parents[1] / "config/spatial_semantics_any_touch_v2.toml"
+                Path(__file__).resolve().parents[1] / "config/profiles/any-touch-v2.toml"
             )
             report = run(fixture, 1, root / "pilot", profile, None)
             self.assertEqual(report["status"], "passed")

@@ -1,8 +1,10 @@
 # Serving schema
 
-The global application uses PostgreSQL for relational API reads and keeps the
-large resolution-7 aggregate and species-list partitions outside the database.
-This diagram replaces the prototype-era database screenshots.
+The API loads these relations from the serving generation's Parquet exports into
+an in-process DuckDB store (`backend/store.py`) at startup; there is no separate
+database load. The large resolution-7 aggregate and species-list partitions stay
+outside the store and are read on demand. This diagram replaces the
+prototype-era database screenshots.
 
 ```mermaid
 erDiagram
@@ -76,23 +78,34 @@ are arrays, so a border cell can belong to more than one jurisdiction. Country
 memberships already include their matching EEZ scope; `eez_codes` remains for
 location context and internal queries, not as a separate user-facing filter.
 
-The authoritative DDL is `backend/schema.sql`. Build-time DuckDB relations are
-transient transformation details and are intentionally absent from this serving
-diagram.
+The build's `species.parquet` also has `<field>_state` and `<field>_reason`
+columns for the four evidence booleans ([methodology §10](../../methodology.md#evidence-states)).
+They are not served: the species export and serving store use explicit
+projections that leave them out.
+
+Exports key species by the SIS-valued `gbif_accepted_id`. The store adds
+`ark_id` at load time from the concept registry (`CONCEPT_REGISTRY_PATH`,
+[methodology §4](../../methodology.md#ark-species-ids-pipeline-redesign-step-4)),
+and the API exposes only `ark_id`.
+
+The authoritative contract is the export projection in
+`ark_pipeline/builders/coarse_cache.py` and the store's loader in
+`backend/store.py`. Build-time DuckDB relations are transient transformation
+details and are intentionally absent from this serving diagram.
 
 ## Optional analytical details
 
 Assessment trend/date/scope/threat text and its input checksum are nullable
-species columns. Their serving export and PostgreSQL loader use explicit
+species columns. Their serving export and serving store use explicit
 projections; they are not map metric properties. The assessment endpoint matches
 the selected species record's SIS and assessment identifiers.
 
-`species_phylogenetic_scores` is an optional table keyed by SIS ID, retaining
+`species_phylogenetic_scores` is an optional relation keyed by SIS ID, retaining
 generation, ED/EDGE components, marginal gap, evidence flags, availability and
 nearest-relative diagnostics. It does not replace categorical species scores.
 Dynamic rule/weight scenarios are served from checked private Parquet generations.
 
-`species_ranges` is an optional table keyed by SIS ID, loaded from the
+`species_ranges` is an optional relation keyed by SIS ID, loaded from the
 checksum-verified `species_ranges` output of the configured spatial analysis
 generation. It holds the global distinct resolution-7 mapped cell count, mapped
 area, coverage status, missing-basin flag and nullable `point_only` flag. The

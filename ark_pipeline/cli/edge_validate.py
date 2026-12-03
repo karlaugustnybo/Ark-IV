@@ -143,10 +143,7 @@ def run(args):
     diagnostics = {}
     for tree_id, group, path in tree_specs:
         print(f"Scoring {tree_id} ({args.samples} common risk draws)", flush=True)
-        if path is None:
-            candidate = tree.copy()
-        else:
-            candidate = load_clade(path, config["clade"])
+        candidate = tree.copy() if path is None else load_clade(path, config["clade"])
         raw_tip_count = len(candidate)
         extras = {leaf.name for leaf in candidate.leaves()} - original_tips
         extra_metadata = tree_taxonomy(candidate, index) if extras else metadata

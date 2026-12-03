@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from litestar.exceptions import HTTPException
+import pyarrow as pa
+import pyarrow.parquet as pq
+from litestar.exceptions import HTTPException, NotFoundException
 
 from backend.app import (
-    EXTINCTION_PROBABILITY,
     MAX_SEARCH_LENGTH,
     _cell_boundary_memberships,
     _clean_search,
@@ -17,65 +21,30 @@ from backend.app import (
     species_cells,
     species_page,
     species_suggestions,
+    tiles,
+)
+from backend.store import (
+    EXTINCTION_PROBABILITY,
+    SIMILARITY_THRESHOLD,
+    ServingStore,
+    TrigramIndex,
+    float_text,
+    normalize,
+    trigrams,
+    wait_for_stores,
+)
+from tests.serving_fixture import (
+    ARK,
+    CELL_A,
+    CELL_B,
+    CELL_C,
+    open_fixture,
+    write_concepts,
+    write_generation,
 )
 
-
-class RecordingPool:
-    def __init__(
-        self, *, best_rank: int = 1, total: int = 1, literal_total: int | None = None
-    ) -> None:
-        self.best_rank = best_rank
-        self.total = total
-        self.literal_total = literal_total
-        self.calls: list[tuple[str, str, tuple[object, ...]]] = []
-
-    async def fetchrow(self, sql: str, *values: object) -> dict[str, object]:
-        self.calls.append(("fetchrow", sql, values))
-        if "species_ranges" in sql:
-            return {"loaded": True}
-        if self.literal_total is not None and len(self.calls) == 1:
-            return {"total": self.literal_total, "best_rank": None}
-        return {"total": self.total, "best_rank": self.best_rank}
-
-    async def fetch(self, sql: str, *values: object) -> list[dict[str, object]]:
-        self.calls.append(("fetch", sql, values))
-        return [{
-            "gbif_accepted_id": "15955",
-            "iucn_sis_id": "15955",
-            "iucn_assessment_id": "140552175",
-            "gbif_taxon_id": "5219404",
-            "goat_taxon_id": "9689",
-            "species_name": "Panthera leo",
-            "family": "Felidae",
-            "redlist_category": "Vulnerable",
-            "threat_score": 2.0,
-            "dna_level": "Missing Species (2.0)",
-            "priority": 4.0,
-        }]
-
-
-class SuggestionPool:
-    def __init__(self, *responses: list[dict[str, object]]) -> None:
-        self.responses = list(responses)
-        self.calls: list[tuple[str, tuple[object, ...]]] = []
-
-    async def fetch(self, sql: str, *values: object) -> list[dict[str, object]]:
-        self.calls.append((sql, values))
-        return self.responses.pop(0) if self.responses else []
-
-
-SUGGESTION_ROW = {
-    "gbif_accepted_id": "15955",
-    "species_name": "Panthera leo",
-    "family": "Felidae",
-}
-
-
-async def run_search(pool: RecordingPool, search: str):
-    with patch("backend.app.get_pool", return_value=pool):
-        return await species_page.fn(
-            state=object(), search=search, page=1, per_page=10
-        )
+# ARK ID -> fixture source ID, so assertions read in fixture terms.
+SOURCE = {ark_id: source_id for source_id, ark_id in ARK.items()}
 
 
 class SearchInputTests(unittest.TestCase):
@@ -95,105 +64,170 @@ class SearchInputTests(unittest.TestCase):
             _clean_search("Panthera\x00leo")
 
 
+class StoreLoadingGateTests(unittest.IsolatedAsyncioTestCase):
+    """Map files must not wait for the seconds-long store load at startup."""
+
+    def request(self, loading: asyncio.Future[None], *, store_free: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            route_handler=SimpleNamespace(opt={"store_free": True} if store_free else {}),
+            app=SimpleNamespace(state=SimpleNamespace(stores_loading=loading)),
+        )
+
+    async def test_store_free_routes_answer_while_stores_load(self) -> None:
+        loading = asyncio.get_running_loop().create_future()
+        await asyncio.wait_for(wait_for_stores(self.request(loading, store_free=True)), 1)
+
+    async def test_store_routes_wait_and_disconnects_keep_the_load(self) -> None:
+        loading = asyncio.get_running_loop().create_future()
+        waiting = asyncio.create_task(wait_for_stores(self.request(loading, store_free=False)))
+        dropped = asyncio.create_task(wait_for_stores(self.request(loading, store_free=False)))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        dropped.cancel()
+        await asyncio.sleep(0)
+        self.assertFalse(loading.cancelled())
+        loading.set_result(None)
+        await asyncio.wait_for(waiting, 1)
+
+
 class SpeciesApiTests(unittest.IsolatedAsyncioTestCase):
-    async def test_search_keeps_global_filters_and_ranks_fuzzy_matches_last(self) -> None:
-        pool = RecordingPool(best_rank=4, literal_total=0)
-        result = await run_search(pool, "Pantera")
-        summary_sql = pool.calls[0][1]
-        fuzzy_summary_sql = pool.calls[1][1]
-        result_sql = pool.calls[2][1]
+    """Handlers over a real five-species serving store (tests/serving_fixture.py)."""
 
-        self.assertIn("boundary_species AS", summary_sql)
-        self.assertIn("escape_species_like(value)", summary_sql)
-        self.assertNotIn("length(search_query.value) >= 3", summary_sql)
-        self.assertIn("length(search_query.value) >= 3", fuzzy_summary_sql)
-        self.assertIn("ORDER BY match_rank ASC", result_sql)
-        self.assertIn("similarity(normalize_species_search(species_name)", result_sql)
-        self.assertTrue(result.suggested)
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = open_fixture(Path(directory.name))
+        self.addCleanup(self.store.close)
+        serving = patch("backend.app.get_store", return_value=self.store)
+        serving.start()
+        self.addCleanup(serving.stop)
 
-    async def test_species_page_exposes_exact_source_identifiers(self) -> None:
-        result = await run_search(RecordingPool(), "Panthera")
-        row = result.rows[0]
-        self.assertEqual(row.iucn_sis_id, "15955")
-        self.assertEqual(row.gbif_taxon_id, "5219404")
-        self.assertEqual(row.goat_taxon_id, "9689")
+    async def page(self, **params):
+        return await species_page.fn(state=object(), **{"search": "", "page": 1, "per_page": 10, **params})
 
-    async def test_equal_dna_scores_rank_missing_family_before_goat_data_deficient(self) -> None:
-        pool = RecordingPool()
-        with patch("backend.app.get_pool", return_value=pool):
-            await species_page.fn(
-                state=object(), search="", sort="dna_level", order="desc",
-                page=1, per_page=10,
-            )
+    async def ids(self, **params) -> list[str]:
+        return [SOURCE[row.ark_id] for row in (await self.page(**params)).rows]
 
-        result_sql = pool.calls[-1][1]
-        self.assertIn("dna_level_score DESC NULLS LAST, dna_level_rank ASC", result_sql)
-        self.assertIn("WHEN goat_data_deficient = true THEN 2", result_sql)
-        self.assertIn("WHEN family_has_dna = false THEN 1", result_sql)
+    async def test_bucket_priority_and_dna_labels(self) -> None:
+        result = await self.page(score="buckets")
+        self.assertEqual([(SOURCE[r.ark_id], r.priority) for r in result.rows],
+                         [("3", 8.0), ("1", 4.0), ("4", 0.4), ("5", 0.0), ("2", 0.0)])
+        # Bucket weights print as PostgreSQL float8 text.
+        self.assertEqual([r.dna_level for r in result.rows][:3],
+                         ["Missing Family (4)", "Missing Species (2)", "GoaT Data Deficient (4)"])
+        leo = result.rows[1]
+        self.assertEqual((leo.iucn_sis_id, leo.gbif_taxon_id, leo.goat_taxon_id), ("15955", "5219404", "9689"))
+        self.assertEqual(result.rows[3].redlist_category, "Not Assessed")
 
-    async def test_equal_priorities_rank_missing_family_before_goat_data_deficient(self) -> None:
-        pool = RecordingPool()
-        with patch("backend.app.get_pool", return_value=pool):
-            await species_page.fn(
-                state=object(), search="", sort="priority", order="desc",
-                page=1, per_page=10,
-            )
+    async def test_equal_scores_rank_missing_family_before_goat_data_deficient(self) -> None:
+        # All DNA weights equal: rank 1 (missing family) precedes rank 2 (GoaT DD).
+        weights = dict(cr=1, en=1, vu=1, nt=1, dd=1, lc=1, sp=1, gen=1, fam=1, gdd=1, samp=1)
+        for sort in ("dna_level", "priority"):
+            ids = await self.ids(sort=sort, **weights)
+            self.assertLess(ids.index("3"), ids.index("4"))
 
-        result_sql = pool.calls[-1][1]
-        self.assertIn("priority DESC NULLS LAST, dna_level_rank ASC", result_sql)
+    async def test_search_ranks_literal_matches_and_falls_back_to_fuzzy(self) -> None:
+        literal = await self.page(search="felid")
+        self.assertEqual((literal.total, literal.suggested), (2, False))
+        fuzzy = await self.page(search="Pantera")
+        self.assertTrue(fuzzy.suggested)
+        self.assertEqual({SOURCE[r.ark_id] for r in fuzzy.rows}, {"1", "2"})
+        # Search keys are lower(unaccent()): Æ → ae, ñ → n.
+        self.assertEqual(await self.ids(search="AETHIOPS nandu"), ["4"])
+        # Exact matches rank before prefix matches before substring matches.
+        self.assertEqual(await self.ids(search="panthera leo"), ["1"])
+        self.assertEqual((await self.page(search="zzzz")).total, 0)
 
-    async def test_branch_length_modes_drop_bucket_weights_from_labels(self) -> None:
-        for score, labelled in (
-            ("buckets", True),
-            ("expected-loss", False),
-            ("expected-loss-upper", False),
-        ):
-            pool = RecordingPool()
-            with patch("backend.app.get_pool", return_value=pool):
-                await species_page.fn(
-                    state=object(), search="", page=1, per_page=10, score=score
-                )
-            sql, values = pool.calls[-1][1], pool.calls[-1][2]
-            self.assertEqual(values[-3], score)
-            self.assertEqual("'Missing Family (' || $7" in sql, labelled)
-            self.assertIn("WHEN gap_myr IS NULL OR phylogenetic_status IS NOT NULL THEN NULL", sql)
-            self.assertIn(
-                "WHEN $23::text = 'expected-loss-upper' THEN extinction_probability * gap_upper_myr",
-                sql,
-            )
-            # Rows loaded before the bounds existed fall back to the scored gap.
-            self.assertIn("COALESCE(phylo.gap_upper_myr, CASE WHEN phylo.phylogenetic_status IS NULL", sql)
+    def test_health_ping_leaves_the_thread_cursor_usable(self) -> None:
+        # DuckDB 2 refuses register() while an execute() result is unfinished;
+        # the health check shares this thread's cursor with boundary filters.
+        self.store.ping()
+        self.assertEqual(self.store.species_page(admin0=["KEN"]).total, 2)
 
-    async def test_range_rarity_divides_every_score_mode_by_mapped_cells(self) -> None:
-        for enabled, point_only in ((False, False), (True, False), (True, True)):
-            pool = RecordingPool()
-            with patch("backend.app.get_pool", return_value=pool):
-                await species_page.fn(state=object(), search="", page=1, per_page=10,
-                                      score="expected-loss-upper", range_rarity=enabled,
-                                      include_point_only=point_only)
-            sql, values = pool.calls[-1][1], pool.calls[-1][2]
-            self.assertEqual(tuple(values[-2:]), (enabled, point_only))
-            # One divisor wraps the whole score CASE; a missing range stays null,
-            # and point-only species stay null unless explicitly included.
-            self.assertIn("/ CASE WHEN NOT $24::boolean THEN 1", sql)
-            self.assertIn("WHEN range_point_only AND NOT $25::boolean THEN NULL", sql)
-            self.assertIn("ranges ON ranges.range_sis_id = filtered_species.iucn_sis_id", sql)
-            self.assertEqual(
-                any("FROM species_ranges) AS loaded" in call[1] for call in pool.calls), enabled
-            )
+    async def test_filters_combine_and_boundaries_hold_in_one_cell(self) -> None:
+        # Bucket scores give the fixture a total order to assert filters against.
+        ids = partial(self.ids, score="buckets")
+        self.assertEqual(await ids(redlist="Vulnerable"), ["3", "1"])
+        self.assertEqual(await ids(redlist="Other"), ["5"])
+        self.assertEqual(await ids(dna="missing_family,goat_data_deficient"), ["3", "4"])
+        self.assertEqual(await ids(systems="Marine,Freshwater"), ["3", "4"])
+        # Cell list IDs absent from species are dropped.
+        self.assertEqual(await ids(admin0="KEN"), ["1", "2"])
+        self.assertEqual(await ids(eez="nor"), ["3"])
+        self.assertEqual(await ids(admin0="KEN", eez="NOR"), [])
+        self.assertEqual(await ids(admin0="XXX"), [])
+        # ISO3 codes match case-insensitively, as on resolution-7 tiles.
+        self.assertEqual(await ids(admin0="ken"), ["1", "2"])
+        with self.assertRaises(HTTPException):
+            await self.page(score="buckets", dna="sequenced")
+        with self.assertRaises(HTTPException):
+            await self.page(score="buckets", admin0=",".join(f"C{i}" for i in range(31)))
+
+    async def test_pages_clamp_and_names_sort_by_code_point(self) -> None:
+        result = await self.page(per_page=2, page=9)
+        self.assertEqual((result.page, result.total_pages, result.total), (3, 3, 5))
+        names = [r.species_name for r in (await self.page(sort="species_name", order="asc")).rows]
+        self.assertEqual(names, ["", "Gadus morhua", "Panthera leo", "Panthera tigris", "Æthiops ñandu"])
+
+    async def test_families_share_one_spelling(self) -> None:
+        # The fixture spells Gadidae in IUCN capitals.
+        families = {r.family for r in (await self.page()).rows}
+        self.assertEqual(families, {"", "Aethiopidae", "Felidae", "Gadidae"})
+
+    async def test_branch_length_modes(self) -> None:
+        loss = (await self.page(score="expected-loss")).rows
+        self.assertEqual(SOURCE[loss[0].ark_id], "1")
+        self.assertAlmostEqual(loss[0].priority, EXTINCTION_PROBABILITY["Vulnerable"] * 10)
+        self.assertEqual(loss[0].dna_level, "Missing Species")
+        # A withheld gap scores only in the upper mode.
+        tiger = next(r for r in loss if SOURCE[r.ark_id] == "2")
+        self.assertEqual((tiger.priority, tiger.phylogenetic_status), (None, "baseline_incomplete"))
+        upper = (await self.page(score="expected-loss-upper")).rows
+        self.assertEqual(SOURCE[upper[0].ark_id], "2")
+        self.assertAlmostEqual(upper[0].priority, EXTINCTION_PROBABILITY["Endangered"] * 5)
+        self.assertEqual(next(r for r in upper if SOURCE[r.ark_id] == "3").phylogenetic_status, "not_loaded")
+
+    async def test_fair_share_is_the_default_and_matches_the_cell_term(self) -> None:
+        rows = (await self.page()).rows
+        # p(category) × fair share: Vulnerable leo (2 Myr), Endangered tiger (1 Myr).
+        self.assertEqual([(SOURCE[r.ark_id], r.gap_share_upper_myr) for r in rows][:2], [("2", 1.0), ("1", 2.0)])
+        self.assertAlmostEqual(rows[0].priority, EXTINCTION_PROBABILITY["Endangered"] * 1.0)
+        self.assertEqual(rows, (await self.page(score="expected-loss-share")).rows)
+
+    def test_unsafe_identity_without_an_ncbi_taxon_is_reported_separately(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exports = write_generation(root)
+            phylo = root / "phylo.parquet"
+            pq.write_table(pa.table({
+                "iucn_sis_id": ["15955", "15956"], "gap_myr": [None, None], "gap_upper_myr": [10.0, 5.0],
+                "gap_share_upper_myr": [2.0, 1.0], "edge2_myr_median": [3.0, 2.0], "edge2_myr_p025": [1.0, 1.0],
+                "edge2_myr_p975": [4.0, 3.0], "availability_reason": ["unsafe_genomic_identity"] * 2,
+            }), phylo)
+            inputs = root / "species_input.parquet"
+            pq.write_table(pa.table({"iucn_sis_id": pa.array([15955, 15956], pa.int64()),
+                                     "taxon_id": pa.array([9689, None], pa.int64())}), inputs)
+            store = ServingStore(exports, concepts=write_concepts(root), phylogenetic=phylo,
+                                 phylogenetic_species=inputs, threads=1, memory_limit="256MB")
+            status = {SOURCE[r.ark_id]: r.phylogenetic_status for r in store.species_page().rows}
+            store.close()
+        self.assertEqual((status["1"], status["2"]), ("unsafe_genomic_identity", "no_ncbi_taxon"))
+
+    async def test_range_rarity_divides_by_mapped_cells_and_withholds_point_only(self) -> None:
+        rows = (await self.page(score="buckets", range_rarity=True)).rows
+        self.assertEqual([(SOURCE[r.ark_id], r.priority) for r in rows][:2], [("1", 1.0), ("3", None)])
+        self.assertIsNone(next(r for r in rows if SOURCE[r.ark_id] == "2").priority)
+        included = (await self.page(score="buckets", range_rarity=True, include_point_only=True)).rows
+        self.assertEqual(next(r for r in included if SOURCE[r.ark_id] == "2").priority, 0.0)
+        self.assertEqual((rows[0].range_cells, rows[0].range_incomplete), (4, False))
 
     async def test_range_rarity_without_loaded_ranges_is_unavailable(self) -> None:
-        class EmptyRangesPool(RecordingPool):
-            async def fetchrow(self, sql: str, *values: object) -> dict[str, object]:
-                if "species_ranges" in sql:
-                    return {"loaded": False}
-                return await super().fetchrow(sql, *values)
-
-        pool = EmptyRangesPool()
-        with patch("backend.app.get_pool", return_value=pool), self.assertRaises(HTTPException) as caught:
-            await species_page.fn(state=object(), search="", page=1, per_page=10, range_rarity=True)
+        with tempfile.TemporaryDirectory() as directory:
+            store = open_fixture(Path(directory), ranges=False)
+            with patch("backend.app.get_store", return_value=store), self.assertRaises(HTTPException) as caught:
+                await self.page(range_rarity=True)
+            store.close()
         self.assertEqual(caught.exception.status_code, 503)
-        self.assertEqual(len(pool.calls), 0)
 
     def test_expected_loss_uses_pinned_edge2_point_probabilities(self) -> None:
         try:
@@ -213,41 +247,46 @@ class SpeciesApiTests(unittest.IsolatedAsyncioTestCase):
         pooled = median(float(row[1]) for row in rows)
         self.assertAlmostEqual(EXTINCTION_PROBABILITY["Data Deficient"], pooled, places=5)
 
-    async def test_species_cells_returns_available_compact_resolution(self) -> None:
-        class CoveragePool:
-            async def fetchrow(self, _sql: str, *values: object) -> dict[str, object]:
-                self.values = values
-                return {
-                    "species_name": "Panthera leo",
-                    "resolution": 3,
-                    "cells": ["831f8dfffffffff", "831f8cfffffffff"],
-                }
+    async def test_species_cells_serve_the_finest_stored_resolution(self) -> None:
+        async def cells(gid: str, **params):
+            return await species_cells.fn(state=object(), ark_id=ARK.get(gid, 999), **params)
 
-        pool = CoveragePool()
-        with patch("backend.app.get_pool", return_value=pool):
-            result = await species_cells.fn(
-                state=object(), gbif_accepted_id="15955", resolution=7
-            )
+        fine = await cells("1", resolution=7)
+        self.assertEqual((fine.resolution, fine.cells), (7, [CELL_C]))
+        coarse = await cells("1", resolution=3)
+        self.assertEqual((coarse.resolution, coarse.cells), (3, [CELL_A]))
+        # Passage cells are resolution 3, merged, deduplicated and sorted.
+        passage = await cells("1", resolution=7, include_passage=True)
+        self.assertEqual((passage.resolution, passage.cells, passage.passage_available),
+                         (3, sorted({CELL_A, CELL_B}), True))
+        empty = await cells("2", resolution=7)
+        self.assertEqual((empty.resolution, empty.cells, empty.species_name), (3, [], "Panthera tigris"))
+        with self.assertRaises(NotFoundException):
+            await cells("missing")
 
-        self.assertEqual(result.resolution, 3)
-        self.assertEqual(result.cells, ["831f8dfffffffff", "831f8cfffffffff"])
-        self.assertEqual(pool.values, ("15955", 7, False))
+    async def test_cell_details_order_count_and_filter_by_system(self) -> None:
+        with patch("backend.app._cell_boundary_memberships", return_value=[]):
+            result = await cell_species.fn(state=object(), h3_index=CELL_A, resolution=3)
+            self.assertEqual([r.species_name for r in result.species], ["Panthera tigris", "Panthera leo"])
+            self.assertEqual((result.stats.total, result.stats.EN, result.stats.VU, result.stats.missing_species_dna),
+                             (2, 1, 1, 1))
+            self.assertEqual([r.dna_level for r in result.species], ["Sampled", "Missing Species"])
+            # p(EN) × 1.0 and p(VU) × 2.0: each row's term in the map's gap layer.
+            self.assertEqual([r.gap_contribution_myr for r in result.species], [0.487548, 2 * 0.237338])
+            marine = await cell_species.fn(state=object(), h3_index=CELL_A, resolution=3, system="Marine")
+            self.assertEqual((marine.species, marine.stats.total), ([], 0))
+            fine = await cell_species.fn(state=object(), h3_index=CELL_C, resolution=7)
+            self.assertEqual([SOURCE[r.ark_id] for r in fine.species], ["1"])
 
     async def test_empty_cell_details_keep_resolution_and_boundary_context(self) -> None:
-        class EmptyCellPool:
-            async def fetchval(self, _sql: str, *_values: object) -> None:
-                return None
-
         memberships = [SimpleNamespace(
             framework="admin0", framework_name="Countries & territories",
             code="ITA", name="Italy",
         )]
         with (
-            patch("backend.app.get_pool", return_value=EmptyCellPool()),
             patch("backend.app._cell_boundary_memberships", return_value=memberships),
             # Pin the partition lookup so a local data root cannot leak in.
             patch("backend.app._res7_partition_path", return_value=None),
-            patch("backend.app._external_res7_species_ids", return_value=[]),
         ):
             result = await cell_species.fn(
                 state=object(), h3_index="871ea6d65ffffff", resolution=7
@@ -258,44 +297,48 @@ class SpeciesApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.species_data_unavailable)
         self.assertIsNone(result.stats)
 
-    async def test_suggestions_use_one_compact_prefix_query(self) -> None:
-        pool = SuggestionPool([SUGGESTION_ROW])
-        with patch("backend.app.get_pool", return_value=pool):
-            result = await species_suggestions.fn(
-                state=object(), search="  Panthera  ", limit=8
-            )
-
-        self.assertEqual(result.rows[0].species_name, "Panthera leo")
+    async def test_suggestions_prefer_literal_matches_and_latest_assessments(self) -> None:
+        result = await species_suggestions.fn(state=object(), search="  Panth  ", limit=8)
+        self.assertEqual([r.species_name for r in result.rows], ["Panthera leo", "Panthera tigris"])
         self.assertFalse(result.suggested)
-        self.assertEqual(len(pool.calls), 1)
-        sql, values = pool.calls[0]
-        self.assertIn("LIKE search_query.pattern || '%'", sql)
-        self.assertIn("LIKE '%' || search_query.pattern || '%'", sql)
-        self.assertNotIn("COUNT(", sql)
-        self.assertNotIn("threat_score", sql)
-        self.assertEqual(values, ("Panthera", 8))
+        self.assertEqual([SOURCE[r.ark_id] for r in (await species_suggestions.fn(
+            state=object(), search="felidae", limit=1)).rows], ["1"])
 
-    async def test_suggestions_only_try_fuzzy_search_after_prefix_misses(self) -> None:
-        pool = SuggestionPool([], [SUGGESTION_ROW])
-        with patch("backend.app.get_pool", return_value=pool):
-            result = await species_suggestions.fn(
-                state=object(), search="Pantera", limit=5
-            )
-
-        self.assertEqual(len(pool.calls), 2)
-        self.assertIn(" % search_query.value", pool.calls[1][0])
-        self.assertEqual(pool.calls[1][1], ("Pantera", 5))
+    async def test_suggestions_only_try_fuzzy_search_after_literal_misses(self) -> None:
+        result = await species_suggestions.fn(state=object(), search="Pantera", limit=5)
         self.assertTrue(result.suggested)
+        self.assertEqual({SOURCE[r.ark_id] for r in result.rows}, {"1", "2"})
+        self.assertEqual((await species_suggestions.fn(state=object(), search="P", limit=8)).rows, [])
 
-    async def test_suggestions_skip_database_for_single_character_query(self) -> None:
-        pool = SuggestionPool([SUGGESTION_ROW])
-        with patch("backend.app.get_pool", return_value=pool):
-            result = await species_suggestions.fn(
-                state=object(), search="P", limit=8
-            )
 
-        self.assertEqual(result.rows, [])
-        self.assertEqual(pool.calls, [])
+class ConceptRegistryTests(unittest.TestCase):
+    def test_store_refuses_species_without_an_active_concept(self) -> None:
+        from backend.store import ServingStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exports = write_generation(root)
+            options = dict(threads=1, memory_limit="256MB")
+            with self.assertRaisesRegex(ValueError, "No concept registry"):
+                ServingStore(exports, concepts=root / "absent", **options)
+            # SIS 5 and 8784 are missing from this registry.
+            with self.assertRaisesRegex(ValueError, "2 served species have no active ARK concept"):
+                ServingStore(exports, concepts=write_concepts(root, ["4", "15955", "15956"]), **options)
+
+
+class StoreTextTests(unittest.TestCase):
+    def test_float_text_matches_postgres_float8_output(self) -> None:
+        for value, text in ((2.0, "2"), (0.1, "0.1"), (1e-05, "1e-05"), (1e15, "1e+15"),
+                            (123456789012345.0, "123456789012345"), (-0.0, "-0")):
+            self.assertEqual(float_text(value), text)
+
+    def test_normalize_and_trigrams_follow_unaccent_and_pg_trgm(self) -> None:
+        self.assertEqual(normalize("Æthiops ñandu Straße"), "aethiops nandu strasse")
+        self.assertEqual(trigrams("ab"), {"  a", " ab", "ab "})
+        index = TrigramIndex(["panthera leo", "gadus morhua"])
+        similarity = index.similarity("pantera")
+        self.assertGreaterEqual(similarity[0], SIMILARITY_THRESHOLD)
+        self.assertEqual(similarity[1], 0)
 
 
 class Resolution7TileTests(unittest.IsolatedAsyncioTestCase):
@@ -307,6 +350,7 @@ class Resolution7TileTests(unittest.IsolatedAsyncioTestCase):
             municipality_boundaries_path=Path("/boundaries/municipality.geojson"),
             eez_boundaries_path=Path("/boundaries/eez.geojson"),
             conservation_boundaries_path=Path("/boundaries/conservation.geojson"),
+            gap_metrics_generation_path=None,
         )
 
     async def test_unfiltered_tile_does_not_load_any_boundary_index(self) -> None:
@@ -354,6 +398,45 @@ class Resolution7TileTests(unittest.IsolatedAsyncioTestCase):
                 "", (),
             ),
         )
+
+
+class GapLayerRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_metadata_carries_the_gap_layer_and_serves_its_hashed_snapshot(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "map-metadata.json").write_text(json.dumps({"score_domains": {}}))
+            gap = root / "gap"
+            gap.mkdir()
+            (gap / "res3.arrow").write_bytes(b"arrow")
+            domain = {"all": {"min": 0.0, "max": 2.0}}
+            (gap / "gap.json").write_text(json.dumps({
+                "measures": ["gap"], "systems": ["all"], "score_domains": {"gap": domain},
+                "species_normalized_score_domains": {"gap": domain},
+                "res3": {"file": "res3.arrow", "cells": 3, "sha256": "ab" * 32}}))
+            settings = SimpleNamespace(map_metadata_path=root / "map-metadata.json", pmtiles_path=root / "none",
+                                       res7_aggregate_parts_dir=None, gap_metrics_generation_path=gap,
+                                       tile_dir=root)
+            with patch("backend.app.settings", settings), \
+                 patch("backend.app._aggregate_coverage", return_value=((), 0)):
+                plain = SimpleNamespace(headers={})
+                response = await tiles.fn(plain, "map-metadata.json")
+                metadata = json.loads(response.content)
+                etag = response.headers["ETag"]
+                revalidated = await tiles.fn(SimpleNamespace(headers={"if-none-match": etag}), "map-metadata.json")
+                self.assertEqual((revalidated.status_code, revalidated.content), (304, b""))
+                url = metadata["gap"]["res3"]["url"]
+                self.assertEqual(url, "/tiles/res3-gap-abababababababab.arrow")
+                self.assertEqual(metadata["gap"]["score_domains"], {"gap": domain})
+                served = await tiles.fn(None, url.removeprefix("/tiles/"))
+                self.assertEqual(Path(served.file_path), gap / "res3.arrow")
+                with self.assertRaises(NotFoundException):
+                    await tiles.fn(None, "res3-gap-0000000000000000.arrow")
+                settings.gap_metrics_generation_path = None
+                response = await tiles.fn(plain, "map-metadata.json")
+                self.assertNotIn("gap", json.loads(response.content))
+                self.assertNotEqual(response.headers["ETag"], etag)
 
 
 class CellBoundaryMembershipTests(unittest.TestCase):

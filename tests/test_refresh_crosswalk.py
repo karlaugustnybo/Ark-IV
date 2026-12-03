@@ -172,7 +172,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
                 handle.write('10\t|\n')
             crosswalk = self.run_matcher(root)
             with duckdb.connect() as con:
-                row = con.execute('SELECT matched_ncbi_species_taxid,safe_for_automatic_species_trait_transfer FROM read_parquet(?) WHERE iucn_sis_id=101', [str(crosswalk)]).fetchone()
+                row = con.execute('SELECT matched_ncbi_species_taxid,safe_for_automatic_species_trait_transfer FROM read_parquet(?) WHERE iucn_sis_id=101', [str(crosswalk)]).fetchall()[0]
             self.assertEqual(row, ('17', True))
 
     def test_identity_contradictions_withhold_acceptance_and_transfer(self):
@@ -216,7 +216,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
                     status, safe, block = con.execute(
                         'SELECT match_status,safe_for_automatic_species_trait_transfer,identity_block_reason '
                         'FROM read_parquet(?) WHERE iucn_sis_id=101', [str(crosswalk)]
-                    ).fetchone()
+                    ).fetchall()[0]
                 self.assertEqual(status, 'MATCHED' if reason is None else 'REVIEW_UNRESOLVED')
                 self.assertEqual(safe, reason is None)
                 self.assertEqual(block, reason)
@@ -278,7 +278,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
                     continue
                 path = self.run_matcher(root, provenance=provenance)
                 with duckdb.connect() as con:
-                    status, reason = con.execute('SELECT match_status,identity_block_reason FROM read_parquet(?) WHERE iucn_sis_id=101', [str(path)]).fetchone()
+                    status, reason = con.execute('SELECT match_status,identity_block_reason FROM read_parquet(?) WHERE iucn_sis_id=101', [str(path)]).fetchall()[0]
                 conflict = case in {'conflicting_sis', 'reordered_summary'}
                 self.assertEqual(status, 'REVIEW_UNRESOLVED' if conflict else 'MATCHED')
                 self.assertEqual(reason, 'DIRECT_SIS_CONFLICT' if conflict else None)
@@ -289,7 +289,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
             fixture(root)
             crosswalk = self.run_matcher(root, validation=[{"iucn_sis_id": 105, "ncbi_taxid": "14", "gbif_confirmed": True, "gbif_iucn_source_id_confirmed": True}])
             with duckdb.connect() as con:
-                self.assertEqual(con.execute("SELECT taxonomic_concept_relation,gbif_confirmed FROM read_parquet(?) WHERE iucn_sis_id=105", [str(crosswalk)]).fetchone(), ("GBIF_CORROBORATED_NEAR_NAME", True))
+                self.assertEqual(con.execute("SELECT taxonomic_concept_relation,gbif_confirmed FROM read_parquet(?) WHERE iucn_sis_id=105", [str(crosswalk)]).fetchall()[0], ("GBIF_CORROBORATED_NEAR_NAME", True))
 
     def test_all_native_sis_values_preserve_ambiguity_and_trait_boundaries(self):
         from ark_pipeline.builders.species_metadata import build_global_species
@@ -332,7 +332,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
                 register(root)
                 result = refresh(root, root / "crosswalk", memory_limit="256MB", threads=1)
                 with duckdb.connect() as con:
-                    status, confirmed, safe, identities, raw = con.execute("SELECT match_status,goat_iucn_sis_confirmed,safe_for_automatic_species_trait_transfer,goat_iucn_sis_ids,goat_iucn_raw_values FROM read_parquet(?) WHERE iucn_sis_id=?", [result["crosswalk"], original_sid]).fetchone()
+                    status, confirmed, safe, identities, raw = con.execute("SELECT match_status,goat_iucn_sis_confirmed,safe_for_automatic_species_trait_transfer,goat_iucn_sis_ids,goat_iucn_raw_values FROM read_parquet(?) WHERE iucn_sis_id=?", [result["crosswalk"], original_sid]).fetchall()[0]
                 self.assertEqual(safe, repeated)
                 self.assertEqual(confirmed, repeated)
                 self.assertEqual(status, "MATCHED" if repeated else "REVIEW_UNRESOLVED")
@@ -341,12 +341,12 @@ class RefreshCrosswalkTests(unittest.TestCase):
                 output = root / "species"
                 build_global_species(crosswalk_path=Path(result["crosswalk"]), assessments_path=root / "sources/assessments.csv", goat_species_path=goat, h3_paths=[], output_dir=output)
                 with duckdb.connect() as con:
-                    traits = con.execute("SELECT has_dna_species_level,has_ebp_criteria_evidence,goat_resampling_required FROM read_parquet(?) WHERE gbif_accepted_id=?", [str(output / "species.parquet"), str(original_sid)]).fetchone()
+                    traits = con.execute("SELECT has_dna_species_level,has_ebp_criteria_evidence,goat_resampling_required FROM read_parquet(?) WHERE gbif_accepted_id=?", [str(output / "species.parquet"), str(original_sid)]).fetchall()[0]
                 self.assertEqual(traits, (True, True, "yes") if repeated else (False, False, None))
                 if supplied and not repeated:
                     with duckdb.connect() as con:
-                        other = con.execute("SELECT has_dna_species_level,has_ebp_criteria_evidence,goat_resampling_required FROM read_parquet(?) WHERE gbif_accepted_id='107'", [str(output / "species.parquet")]).fetchone()
-                        other_link = con.execute("SELECT match_status,safe_for_automatic_species_trait_transfer,goat_iucn_sis_ids FROM read_parquet(?) WHERE iucn_sis_id=107", [result["crosswalk"]]).fetchone()
+                        other = con.execute("SELECT has_dna_species_level,has_ebp_criteria_evidence,goat_resampling_required FROM read_parquet(?) WHERE gbif_accepted_id='107'", [str(output / "species.parquet")]).fetchall()[0]
+                        other_link = con.execute("SELECT match_status,safe_for_automatic_species_trait_transfer,goat_iucn_sis_ids FROM read_parquet(?) WHERE iucn_sis_id=107", [result["crosswalk"]]).fetchall()[0]
                     self.assertEqual(other, (False, False, None))
                     self.assertEqual(other_link, ("REVIEW_UNRESOLVED", False, [original_sid, 107]))
 
@@ -379,7 +379,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
                 with duckdb.connect() as con:
                     accepted, review, safe = con.execute(
                         "SELECT matched_ncbi_species_taxid, review_candidate_ncbi_taxid, safe_for_automatic_species_trait_transfer FROM read_parquet(?) WHERE iucn_sis_id=101", [str(crosswalk)]
-                    ).fetchone()
+                    ).fetchall()[0]
                 equivalent = name_class == "synonym"
                 self.assertEqual(accepted, "10" if equivalent else None)
                 self.assertEqual(review, None if equivalent else "10")
@@ -390,7 +390,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
                 with duckdb.connect() as con:
                     dna, ebp, resampling = con.execute(
                         "SELECT has_dna_species_level, has_ebp_criteria_evidence, goat_resampling_required FROM read_parquet(?) WHERE iucn_sis_id='101'", [str(root / "species/species.parquet")]
-                    ).fetchone()
+                    ).fetchall()[0]
                 self.assertEqual(dna, equivalent)
                 self.assertEqual(ebp, equivalent)
                 self.assertEqual(resampling, "yes" if equivalent else None)
@@ -407,8 +407,8 @@ class RefreshCrosswalkTests(unittest.TestCase):
                         "accepted_canonical_name": "Panthera ambigua"}]
             crosswalk = self.run_matcher(root, bridge)
             with duckdb.connect() as con:
-                row = con.execute("SELECT matched_ncbi_species_taxid, candidate_count, evidence_sources, gbif_accepted_concept_key, safe_for_automatic_species_trait_transfer FROM read_parquet(?) WHERE iucn_sis_id=101", [str(crosswalk)]).fetchone()
-                ambiguous = con.execute("SELECT match_status, review_candidate_ncbi_taxid FROM read_parquet(?) WHERE iucn_sis_id=103", [str(crosswalk)]).fetchone()
+                row = con.execute("SELECT matched_ncbi_species_taxid, candidate_count, evidence_sources, gbif_accepted_concept_key, safe_for_automatic_species_trait_transfer FROM read_parquet(?) WHERE iucn_sis_id=101", [str(crosswalk)]).fetchall()[0]
+                ambiguous = con.execute("SELECT match_status, review_candidate_ncbi_taxid FROM read_parquet(?) WHERE iucn_sis_id=103", [str(crosswalk)]).fetchall()[0]
             self.assertEqual(row[0:2], ("10", 1))
             self.assertIn("GBIF_IUCN_SOURCE_ID", row[2])
             self.assertIn("GOAT_CURRENT_NAME_EXACT", row[2])
@@ -441,9 +441,9 @@ class RefreshCrosswalkTests(unittest.TestCase):
             register(root)
             result = refresh(root, root / "crosswalk", memory_limit="256MB", threads=1)
             with duckdb.connect() as con:
-                self.assertEqual(con.execute("SELECT matched_ncbi_species_taxid FROM read_parquet(?) WHERE iucn_sis_id=101", [result["crosswalk"]]).fetchone(), ("10",))
+                self.assertEqual(con.execute("SELECT matched_ncbi_species_taxid FROM read_parquet(?) WHERE iucn_sis_id=101", [result["crosswalk"]]).fetchall()[0], ("10",))
                 # Duplicate exact candidates must stay unresolved despite lineage.
-                self.assertEqual(con.execute("SELECT match_status FROM read_parquet(?) WHERE iucn_sis_id=103", [result["crosswalk"]]).fetchone(), ("REVIEW_UNRESOLVED",))
+                self.assertEqual(con.execute("SELECT match_status FROM read_parquet(?) WHERE iucn_sis_id=103", [result["crosswalk"]]).fetchall()[0], ("REVIEW_UNRESOLVED",))
 
     def test_class_phylum_compatibility_requires_actual_ancestry(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -500,7 +500,7 @@ class RefreshCrosswalkTests(unittest.TestCase):
                     FROM read_parquet('{first["crosswalk"]}')
                     WHERE iucn_sis_id = 106
                     """
-                ).fetchone()
+                ).fetchall()[0]
                 confirmed = con.execute(
                     f"""
                     SELECT match_method, reviewer, goat_iucn_sis_confirmed,
@@ -509,13 +509,13 @@ class RefreshCrosswalkTests(unittest.TestCase):
                     FROM read_parquet('{first["crosswalk"]}')
                     WHERE iucn_sis_id = 105
                     """
-                ).fetchone()
+                ).fetchall()[0]
                 unresolved = con.execute(
                     f"""
                     SELECT iucn_systems FROM read_parquet('{first["crosswalk"]}')
                     WHERE iucn_sis_id = 103
                     """
-                ).fetchone()
+                ).fetchall()[0]
             self.assertEqual(bridge[0], "GOAT_REDLIST_SIS_PROVENANCE")
             self.assertEqual(bridge[1], "MATCHED")
             self.assertEqual(bridge[2], "GOAT_REDLIST_SIS_PROVENANCE")

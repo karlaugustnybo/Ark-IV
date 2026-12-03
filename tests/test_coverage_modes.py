@@ -14,8 +14,8 @@ from ark_pipeline.spatial.coverage import (
 )
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
-CORRECT = CONFIG / "spatial_semantics_iucn_richness_v3.toml"
-FAST = CONFIG / "spatial_semantics_iucn_richness_v3_fast.toml"
+CORRECT = CONFIG / "profiles/richness-v3.toml"
+FAST = CONFIG / "profiles/richness-v3-fast.toml"
 
 
 class CoverageModeTests(unittest.TestCase):
@@ -61,9 +61,9 @@ class CoverageModeTests(unittest.TestCase):
                 load_spatial_profile(path)
 
     def test_existing_profiles_default_to_correct(self):
-        for path in CONFIG.glob("spatial_semantics*.toml"):
+        for path in CONFIG.glob("profiles/*.toml"):
             with self.subTest(profile=path.name):
-                mode = "fast" if path == FAST else "correct"
+                mode = "fast" if "-fast" in path.stem else "correct"
                 self.assertEqual(load_spatial_profile(path).coverage_mode, mode)
 
 

@@ -15,9 +15,11 @@ from ark_pipeline.cli.sources_acquire import (
     atomic_json,
     load_catalogue,
     load_manifest,
-    register_manual,
     sha256,
 )
+from ark_pipeline.sources import adapter_for
+from ark_pipeline.sources.contract import Release
+from ark_pipeline.sources.versions import register as keep_version
 
 SOURCE = 'screened-crosswalk'
 POLICY = 'screened-crosswalk-v1'
@@ -79,11 +81,11 @@ def counts(crosswalk: Path) -> dict:
                          OR coalesce(len(goat_iucn_sis_ids),0)>1
                          OR (len(goat_iucn_sis_ids)=1 AND NOT list_contains(goat_iucn_sis_ids,iucn_sis_id)))))
             FROM cw
-        ''').fetchone()
+        ''').fetchall()[0]
         if not total or total != unique or nulls or invalid:
             raise ValueError('Screened crosswalk identity/transfer reconciliation failed')
         statuses = dict(con.execute('SELECT match_status,count(*) FROM cw GROUP BY 1').fetchall())
-        eligible = con.execute('SELECT count(*) FROM cw WHERE safe_for_automatic_species_trait_transfer').fetchone()[0]
+        eligible = con.execute('SELECT count(*) FROM cw WHERE safe_for_automatic_species_trait_transfer').fetchall()[0][0]
     return {'iucn_taxa': total, 'matched': statuses.get('MATCHED', 0),
             'safe_for_automatic_species_trait_transfer': eligible, **statuses}
 
@@ -145,10 +147,9 @@ def register(root: Path, investigation: Path, release: str) -> None:
             'summary_sha256': sha256(package / 'match_summary.json'), 'counts': actual_counts,
         })
         validate(package / FILES[0], summary, load_manifest(root))
-        register_manual(argparse.Namespace(root=root, source=SOURCE, release=release,
-                                          file=[f'{name}={package / name}' for name in FILES],
-                                          inventory_dir=None, authorized=True, reference=False),
-                        load_catalogue(DEFAULT_CONFIG))
+        source = load_catalogue(DEFAULT_CONFIG).sources[SOURCE]
+        keep_version(root, source, adapter_for(source), Release(release), {name: package / name for name in FILES},
+                     registered_by='screened_crosswalk', move=True)
 
 
 def main() -> None:

@@ -1,22 +1,25 @@
 <script lang="ts">
-  import { Scale } from 'lucide-svelte';
+  import Scale from 'lucide-svelte/icons/scale';
   import WeightControls from './WeightControls.svelte';
   import {
     dnaMeasure,
+    gapLayerAvailable,
     includePointOnly,
     includeWithheld,
+    mapScore,
     rangeRarity,
+    rangeRarityAvailable,
+    sequencingGain,
     type DnaMeasure
-  } from '$lib/stores/weights';
+  } from '#lib/stores/weights.ts';
 
-  // The map always colours cells from bucket counts, so it keeps both weight
-  // menus and explains that branch scoring only reaches the species table.
-  let { map = false } = $props<{ map?: boolean }>();
+  // One score choice drives the map and the table. The map colours cells from
+  // its gap layer, or from bucket counts when "Custom weights" is chosen or
+  // the dataset has no gap layer; explanations live in hover/focus tooltips
+  // and on the methodology page.
+  let { map = false }: { map?: boolean } = $props();
+  const id = $props.id();
 
-  const measures: Array<[DnaMeasure, string]> = [
-    ['branch', 'Unsequenced history'],
-    ['buckets', 'DNA buckets']
-  ];
   const iucn = [
     { key: 'cr' as const, label: 'Critically Endangered' },
     { key: 'en' as const, label: 'Endangered' },
@@ -33,78 +36,103 @@
     { key: 'samp' as const, label: 'Already Sampled', step: 0.1 }
   ];
 
-  const buckets = $derived($dnaMeasure === 'buckets');
-  const withheldHelp =
-    'Withheld species are placed on the dated tree, but their gap cannot be stated exactly: ' +
-    'their genome records could not be safely matched, or a sequenced relative is missing ' +
-    'from the tree. Included, they are ranked at an upper bound that assumes they have no DNA.';
-  const rarityHelp =
-    'Divides the score by the number of mapped cells worldwide, so species confined to few ' +
-    'cells rank above widespread ones.';
-  const pointOnlyHelp =
-    'Some species are mapped only from point records, which cover few cells and make ' +
-    'their ranges look smaller than they are. Excluded, they stay unscored.';
+  const gapUnavailable = $derived(map && !$gapLayerAvailable);
+  const measures = $derived<Array<[DnaMeasure, string, string]>>([
+    [
+      'branch',
+      'Phylogenetic gap',
+      gapUnavailable
+        ? 'This dataset has no phylogenetic gap layer yet.'
+        : map
+          ? 'Extinction probability × unsequenced evolutionary history (Myr), shared fairly between species on a branch. Upper bound.'
+          : 'Extinction probability × unsequenced evolutionary history (Myr). Species without a safe tree placement stay unscored.'
+    ],
+    ['buckets', 'Custom weights', 'Your weights for IUCN category × missing DNA level.']
+  ]);
+  // The map falls back to custom weights when it has no gap layer.
+  const active = $derived<DnaMeasure>(map && $mapScore === 'custom' ? 'buckets' : $dnaMeasure);
+  const branch = $derived(active === 'branch');
+  const tips = {
+    gain: 'Rank by what sequencing only this species would recover: its whole uncovered branch, so sister species each claim a shared stem. Off: each species’ fair share, as on the map.',
+    withheld:
+      'Placed on the tree, but their genome records could not be safely matched or a sequenced relative is missing. Included at an upper bound.',
+    rarity:
+      'Divides each species’ score by its number of mapped cells, so small ranges rank higher. Point-only species are left out.',
+    pointOnly:
+      'Species mapped only from point records, which make ranges look smaller than they are.'
+  };
 </script>
 
+{#snippet pill(
+  name: string,
+  label: string,
+  tip: string,
+  pressed: boolean,
+  toggle: () => void,
+  disabled = false
+)}
+  <span class="tip-anchor">
+    <button
+      type="button"
+      class:active={pressed}
+      aria-pressed={pressed}
+      aria-describedby={`${id}-${name}`}
+      {disabled}
+      onclick={toggle}>{label}</button
+    >
+    <span id={`${id}-${name}`} class="tip" role="tooltip">{tip}</span>
+  </span>
+{/snippet}
+
 <fieldset class={['scoring-controls', { 'is-map': map }]}>
-  <legend><Scale size={14} strokeWidth={1.7} />Priority score</legend>
+  <legend class="facet-legend"><Scale size={14} strokeWidth={1.7} />Priority score</legend>
   <div class="scoring-pills">
-    <div class="pill-group" role="group" aria-label="DNA gap measure">
-      {#each measures as [value, label] (value)}<button
-          type="button"
-          class:active={$dnaMeasure === value}
-          aria-pressed={$dnaMeasure === value}
-          onclick={() => dnaMeasure.set(value)}>{label}</button
-        >{/each}
+    <div class="pill-group" role="group" aria-label="Score">
+      {#each measures as [value, label, tip] (value)}
+        {@render pill(
+          value,
+          label,
+          tip,
+          active === value,
+          () => dnaMeasure.set(value),
+          value === 'branch' && gapUnavailable
+        )}
+      {/each}
     </div>
-    {#if !buckets && !map}
-      <div class="pill-group" role="group" aria-label="Withheld species">
-        <button
-          type="button"
-          class:active={$includeWithheld}
-          aria-pressed={$includeWithheld}
-          title={withheldHelp}
-          onclick={() => includeWithheld.update((value) => !value)}>Include withheld species</button
-        >
+    {#if branch && !map}
+      <div class="pill-group" role="group" aria-label="Phylogenetic gap measure">
+        {@render pill('gain', 'Sequencing gain', tips.gain, $sequencingGain, () =>
+          sequencingGain.update((value) => !value)
+        )}
+        {#if $sequencingGain}
+          {@render pill(
+            'withheld',
+            'Include withheld species',
+            tips.withheld,
+            $includeWithheld,
+            () => includeWithheld.update((value) => !value)
+          )}
+        {/if}
       </div>
     {/if}
-    {#if !map}
+    {#if rangeRarityAvailable && (branch || !map)}
       <div class="pill-group" role="group" aria-label="Range rarity">
-        <button
-          type="button"
-          class:active={$rangeRarity}
-          aria-pressed={$rangeRarity}
-          title={rarityHelp}
-          onclick={() => rangeRarity.update((value) => !value)}>Weight by range rarity</button
-        >
-        {#if $rangeRarity}
-          <button
-            type="button"
-            class:active={$includePointOnly}
-            aria-pressed={$includePointOnly}
-            title={pointOnlyHelp}
-            onclick={() => includePointOnly.update((value) => !value)}
-            >Include point-only species</button
-          >
+        {@render pill('rarity', 'Range rarity', tips.rarity, $rangeRarity, () =>
+          rangeRarity.update((value) => !value)
+        )}
+        {#if $rangeRarity && !map}
+          {@render pill(
+            'point-only',
+            'Include point-only species',
+            tips.pointOnly,
+            $includePointOnly,
+            () => includePointOnly.update((value) => !value)
+          )}
         {/if}
       </div>
     {/if}
   </div>
-  <p class="formula">
-    {#if buckets}IUCN weight × DNA bucket weight{:else}Expected history lost: EDGE2 extinction
-      probability × unsequenced Myr.
-      {#if $includeWithheld}Withheld species count at their upper bound (≤); species without a tree
-        placement stay unscored.{:else}Species without a safe tree placement stay unscored.{/if}{/if}
-    {#if $rangeRarity && !map}Divided by mapped cells worldwide; species without a mapped range{$includePointOnly
-        ? ''
-        : ' or with point records only'} stay unscored.{/if}
-  </p>
-  {#if map && !buckets}
-    <p class="formula map-note">
-      Map colours still use the bucket weights below; unsequenced history ranks the species table.
-    </p>
-  {/if}
-  {#if buckets || map}
+  {#if !branch}
     <div class="weight-menus">
       <WeightControls title="IUCN Category Weights" controls={iucn} />
       <WeightControls title={map ? 'DNA & Coverage Weights' : 'DNA Weights'} controls={dna} />
@@ -121,29 +149,22 @@
     font-family: var(--font-sans);
     text-align: left;
   }
-  legend {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0;
-    color: var(--color-gray-700);
-    font-size: 0.7rem;
-    font-weight: 700;
-    letter-spacing: 0.025em;
-  }
-  legend :global(svg) {
-    color: var(--color-tertiary-green);
-  }
   .scoring-pills {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.4rem 1rem;
     margin-top: 0.5rem;
   }
   .pill-group {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.4rem;
+  }
+  .tip-anchor {
+    position: relative;
+    display: inline-flex;
   }
   .pill-group button {
     min-height: 1.8rem;
@@ -161,7 +182,7 @@
       border-color 120ms ease,
       transform 120ms ease;
   }
-  .pill-group button:hover {
+  .pill-group button:hover:not(:disabled) {
     opacity: 1;
     transform: translateY(-1px);
   }
@@ -171,15 +192,60 @@
     color: #315d47;
     opacity: 1;
   }
+  .pill-group button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
   .pill-group button:focus-visible {
     outline: 2px solid var(--color-primary-green);
     outline-offset: 2px;
   }
-  .formula {
-    margin: 0.45rem 0 0;
-    color: var(--color-gray-500);
-    font-family: var(--font-body);
-    font-size: 0.7rem;
+  /* The parameter-tooltip pattern from MapOptions, anchored under the pill's left edge on wide tables. */
+  .tip {
+    position: absolute;
+    z-index: 30;
+    top: calc(100% + 0.35rem);
+    left: 0;
+    width: 13rem;
+    padding: 0.55rem 0.65rem;
+    border-radius: var(--border-radius-base);
+    background: var(--color-gray-700);
+    color: var(--color-light-cream);
+    font-size: 0.6875rem;
+    font-weight: 400;
+    line-height: 1.5;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .tip-anchor:hover .tip,
+  .tip-anchor:focus-within .tip {
+    visibility: visible;
+    opacity: 1;
+  }
+  /* In the narrow map sidebar and on phones a pill near the right edge would
+     push its tooltip out of view, so tooltips span the pill block instead. */
+  .is-map .scoring-pills {
+    position: relative;
+  }
+  .is-map .tip-anchor {
+    position: static;
+  }
+  .is-map .tip {
+    right: 0;
+    width: auto;
+  }
+  @media (max-width: 40rem) {
+    .scoring-pills {
+      position: relative;
+    }
+    .tip-anchor {
+      position: static;
+    }
+    .tip {
+      right: 0;
+      width: auto;
+    }
   }
   .weight-menus {
     display: grid;

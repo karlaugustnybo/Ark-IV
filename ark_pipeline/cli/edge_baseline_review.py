@@ -120,7 +120,7 @@ def run(args):
         if (
             row["safe_for_automatic_species_trait_transfer"] is True
             and str(row["assessment_sis_id"]) == str(row["iucn_sis_id"])
-            and re.search(r"\bGlobal\b", row["scopes"] or "", re.I)
+            and re.search(r"\bGlobal\b", row["scopes"] or "", re.IGNORECASE)
             and "subpopulation" not in row["iucn_scientific_name"].lower()
             and row["matched_ncbi_species_taxid"]
         ):

@@ -1,5 +1,10 @@
 # Resource planning from explicit evidence
 
+> Historical method. The profiling scripts named below (`profile_benchmark_job.py`,
+> `profile_supplemental.py`, `analyze_profile.py`) were retired with the stage graph;
+> per-stage profiling now lives in `ark_pipeline/graph/profiling.py`. The evidence
+> rules still apply.
+
 Choose resources from the intended workload and current allocation policy;
 this code release does not publish historical account results or recommend a
 configuration as globally proven. CPU, RAM, scratch and workers are explicit

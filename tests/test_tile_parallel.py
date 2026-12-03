@@ -27,7 +27,7 @@ class TileParallelTests(unittest.TestCase):
         self.check_parallel_coverage('fast')
 
     def check_parallel_coverage(self, coverage_mode):
-        profile = replace(load_spatial_profile(Path(__file__).resolve().parents[1] / "config/spatial_semantics_iucn_richness_v3.toml"),
+        profile = replace(load_spatial_profile(Path(__file__).resolve().parents[1] / "config/profiles/richness-v3.toml"),
                           coverage_mode=coverage_mode, resolution=5,
                           candidate_tile_degrees=0.25, decision_simplification_degrees=0)
         geometries = [

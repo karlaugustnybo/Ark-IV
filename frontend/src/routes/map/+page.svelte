@@ -1,13 +1,15 @@
 <script lang="ts">
-  import CoverageControl from '$lib/components/CoverageControl.svelte';
+  import CoverageControl from '#lib/components/CoverageControl.svelte';
   import { onDestroy, tick } from 'svelte';
-  import { PanelLeftClose, SlidersHorizontal, X } from 'lucide-svelte';
-  import MapOptions from '$lib/components/MapOptions.svelte';
-  import Sliders from '$lib/components/Sliders.svelte';
-  import Map from '$lib/components/Map.svelte';
-  import CellDetails from '$lib/components/CellDetails.svelte';
-  import { boundaryCollections, boundaryFilters, toggleBoundary } from '$lib/stores/boundaries';
-  import { defaultWeights, resetWeights, weights, type WeightKey } from '$lib/stores/weights';
+  import PanelLeftClose from 'lucide-svelte/icons/panel-left-close';
+  import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
+  import X from 'lucide-svelte/icons/x';
+  import MapOptions from '#lib/components/MapOptions.svelte';
+  import Sliders from '#lib/components/Sliders.svelte';
+  import Map from '#lib/components/Map.svelte';
+  import CellDetails from '#lib/components/CellDetails.svelte';
+  import { boundaryCollections, boundaryFilters, toggleBoundary } from '#lib/stores/boundaries.ts';
+  import { defaultWeights, resetWeights, weights, type WeightKey } from '#lib/stores/weights.ts';
 
   let sidebarOpen = $state(false);
   let sidebarSpaceOpen = $state(false);

@@ -99,7 +99,7 @@ def calibrate(sample: Path, profile_path: Path, output: Path, *, allow_correct: 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--sample', type=Path, required=True)
-    p.add_argument('--profile', type=Path, default=Path('config/spatial_semantics_iucn_richness_v3_fast.toml'))
+    p.add_argument('--profile', type=Path, default=Path('config/profiles/richness-v3-fast.toml'))
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--allow-correct', action='store_true')
     args = p.parse_args(argv)

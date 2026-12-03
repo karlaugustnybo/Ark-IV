@@ -16,11 +16,11 @@ from backend.coverage_profiles import (
     current_settings,
     load_profiles,
 )
-from backend.db import get_pool
+from backend.store import get_store
 
 
 class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
-    async def test_concurrent_requests_keep_all_data_and_sql_pools_in_the_same_profile(self):
+    async def test_concurrent_requests_keep_all_data_and_serving_stores_in_the_same_profile(self):
         profiles = {
             key: Settings(
                 _env_file=None,
@@ -36,7 +36,7 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
         }
         state = SimpleNamespace(
             coverage_settings=profiles,
-            coverage_pools={"resident": "resident-db", "with-passage": "passage-db"},
+            coverage_stores={"resident": "resident-store", "with-passage": "passage-store"},
         )
 
         async def handler(scope, receive, send):
@@ -44,7 +44,7 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
             settings = RequestSettings()
             result = {
                 "selected": current_profile.get(),
-                "database": get_pool(state),
+                "store": get_store(state),
                 "tiles": str(settings.tile_dir),
                 "metadata": str(settings.map_metadata_path),
                 "cells": str(settings.res7_parts_dir),
@@ -80,8 +80,8 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
         resident, passage = await asyncio.gather(
             request("coverage_profile=resident"), request("coverage_profile=with-passage")
         )
-        self.assertEqual(resident[1]["database"], "resident-db")
-        self.assertEqual(passage[1]["database"], "passage-db")
+        self.assertEqual(resident[1]["store"], "resident-store")
+        self.assertEqual(passage[1]["store"], "passage-store")
         for name in ("tiles", "metadata", "cells", "metrics", "analysis", "memberships"):
             self.assertTrue(resident[1][name].startswith("/resident"))
             self.assertTrue(passage[1][name].startswith("/with-passage"))
@@ -116,7 +116,7 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(messages[0]["status"], 409)
 
-    def test_profile_registration_requires_matching_seasons_and_separate_databases(self):
+    def test_profile_registration_requires_matching_seasons_and_separate_exports(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             metadata = root / "metadata.json"
@@ -127,10 +127,7 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "schema_version": 1,
                         "profiles": {
-                            key: {
-                                "serving_config": key + ".json",
-                                "database_url_env": key.upper().replace("-", "_") + "_DB",
-                            }
+                            key: {"serving_config": key + ".json"}
                             for key in ("resident", "with-passage")
                         },
                     }
@@ -143,10 +140,6 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
             with (
                 patch("ark_pipeline.cli.map_serving.validate_config", return_value=config),
                 patch("ark_pipeline.cli.map_serving.reject_benchmark_bundle"),
-                patch.dict(
-                    "os.environ",
-                    {"RESIDENT_DB": "postgresql://a", "WITH_PASSAGE_DB": "postgresql://b"},
-                ),
             ):
                 with self.assertRaisesRegex(ValueError, "migration-inclusive"):
                     load_profiles(settings)
@@ -154,10 +147,12 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
             resident.write_text(json.dumps({"spatial_semantics": {"seasonality": [1, 2, 3, 5]}}))
             metadata.write_text(json.dumps({"spatial_semantics": {"seasonality": [1, 2, 3, 4, 5]}}))
 
+            separate = True
+
             def configuration(path):
                 return {
                     "environment": {
-                        "EXPORT_DIR": str(root),
+                        "EXPORT_DIR": str(root / (path.stem if separate else "shared")),
                         **({'SPATIAL_ANALYSIS_GENERATION_PATH': str(root / 'resident-analysis')}
                            if path.stem == 'resident' else {}),
                         "MAP_METADATA_PATH": str(
@@ -169,16 +164,49 @@ class CoverageProfileTests(unittest.IsolatedAsyncioTestCase):
             with (
                 patch("ark_pipeline.cli.map_serving.validate_config", side_effect=configuration),
                 patch("ark_pipeline.cli.map_serving.reject_benchmark_bundle"),
-                patch.dict(
-                    "os.environ",
-                    {"RESIDENT_DB": "postgresql://a", "WITH_PASSAGE_DB": "postgresql://b"},
-                ),
             ):
                 profiles = load_profiles(settings)
                 self.assertEqual(set(profiles), {"resident", "with-passage"})
                 self.assertEqual(profiles['resident'].spatial_analysis_generation_path, root / 'resident-analysis')
                 self.assertIsNone(profiles['with-passage'].spatial_analysis_generation_path)
                 self.assertTrue(all(p.membership_generation_path is None for p in profiles.values()))
-                with patch.dict("os.environ", {"WITH_PASSAGE_DB": "postgresql://a"}):
-                    with self.assertRaisesRegex(ValueError, "separate serving databases"):
-                        load_profiles(settings)
+                separate = False
+                with self.assertRaisesRegex(ValueError, "separate serving exports"):
+                    load_profiles(settings)
+
+    def test_occurrence_profiles_must_serve_their_membership_view(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            keys = ("resident", "gbif", "combined")
+            manifest = root / "profiles.json"
+            manifest.write_text(json.dumps({"schema_version": 1, "profiles": {
+                key: {"serving_config": key + ".json"} for key in keys}}))
+            sources = {"resident": None, "gbif": "gbif", "combined": "combined"}
+
+            def configuration(path):
+                metadata = root / f"{path.stem}-metadata.json"
+                record = {"spatial_semantics": {"seasonality": [1, 2, 3, 5]}}
+                if sources[path.stem]:
+                    record["membership_source"] = sources[path.stem]
+                metadata.write_text(json.dumps(record))
+                environment = {"EXPORT_DIR": str(root / path.stem), "MAP_METADATA_PATH": str(metadata)}
+                if path.stem == "gbif":
+                    environment["GAP_METRICS_GENERATION_PATH"] = str(root / "gbif-gap")
+                return {"environment": environment}
+
+            settings = Settings(_env_file=None, coverage_profiles_path=manifest,
+                                gap_metrics_generation_path=root / "default-gap")
+            with (
+                patch("ark_pipeline.cli.map_serving.validate_config", side_effect=configuration),
+                patch("ark_pipeline.cli.map_serving.reject_benchmark_bundle"),
+            ):
+                profiles = load_profiles(settings)
+                self.assertEqual(set(profiles), set(keys))
+                self.assertEqual(profiles["gbif"].gap_metrics_generation_path, root / "gbif-gap")
+                self.assertIsNone(profiles["combined"].gap_metrics_generation_path)
+                sources["combined"] = "gbif"
+                with self.assertRaisesRegex(ValueError, "combined profile must serve combined"):
+                    load_profiles(settings)
+                sources.update(combined="combined", resident="gbif")
+                with self.assertRaisesRegex(ValueError, "resident profile must serve iucn"):
+                    load_profiles(settings)

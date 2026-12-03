@@ -82,7 +82,7 @@ def _(BOUND_P, CELLS_P, LISTS_P, SPECIES_P, SYSTEMS_P, duckdb, mo, pl):
         ("res-3 cells with species lists", LISTS_P),
         ("res-3 cells with boundary memberships", BOUND_P),
     ]:
-        _n = duckdb.sql(f"SELECT COUNT(*) FROM '{path}'").fetchone()[0]
+        _n = duckdb.sql(f"SELECT COUNT(*) FROM '{path}'").fetchall()[0][0]
         _sizes.append({"dataset": label, "rows": _n})
     _sizes = pl.DataFrame(_sizes)
     mo.md(f"""
@@ -111,7 +111,7 @@ def _(SPECIES_P, alt, duckdb, mo, pl):
         FROM '{SPECIES_P}')
         UNPIVOT (n FOR label IN (name, family, redlist, assessment_id, gbif_link, goat_link, edge_group, species_dna, genus_dna, family_dna, goat_missing))
     """).pl()
-    _total = duckdb.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchone()[0]
+    _total = duckdb.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchall()[0][0]
     _cov = _cov.with_columns((pl.col("n") / _total * 100).alias("pct"))
     _bar = (
         alt.Chart(_cov)
@@ -159,13 +159,13 @@ def _(SPECIES_P, alt, duckdb, mo, pl):
 
 @app.cell
 def _(BOUND_P, CROSSWALK_P, SPECIES_P, duckdb, mo, pl):
-    _total = duckdb.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchone()[0]
+    _total = duckdb.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchall()[0][0]
     _ebp = duckdb.sql(
         f"SELECT COUNT(*) FROM '{SPECIES_P}' WHERE has_ebp_criteria_evidence = TRUE"
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     _ebb = duckdb.sql(
         f"SELECT COUNT(*) FROM '{SPECIES_P}' WHERE edge_group_name IS NOT NULL"
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     _cw = duckdb.sql(f"""
         SELECT COALESCE(taxonomic_concept_relation, '(no crosswalk row / null relation)')
                  AS concept,
@@ -173,18 +173,18 @@ def _(BOUND_P, CROSSWALK_P, SPECIES_P, duckdb, mo, pl):
         FROM '{CROSSWALK_P}'
         GROUP BY 1 ORDER BY n DESC
     """).pl()
-    _cw_rows = duckdb.sql(f"SELECT COUNT(*) FROM '{CROSSWALK_P}'").fetchone()[0]
-    _dated = duckdb.sql(f"SELECT COUNT(iucn_assessment_date) FROM '{CROSSWALK_P}'").fetchone()[0]
+    _cw_rows = duckdb.sql(f"SELECT COUNT(*) FROM '{CROSSWALK_P}'").fetchall()[0][0]
+    _dated = duckdb.sql(f"SELECT COUNT(iucn_assessment_date) FROM '{CROSSWALK_P}'").fetchall()[0][0]
     _yr = duckdb.sql(
         f"SELECT MIN(iucn_year_published), MAX(iucn_year_published) FROM '{CROSSWALK_P}'"
-    ).fetchone()
+    ).fetchall()[0]
     _fw = duckdb.sql(
         f"SELECT COUNT(*) FILTER (len(conservation_framework) > 0) FROM '{BOUND_P}'"
-    ).fetchone()[0]
-    _cells = duckdb.sql(f"SELECT COUNT(*) FROM '{BOUND_P}'").fetchone()[0]
+    ).fetchall()[0][0]
+    _cells = duckdb.sql(f"SELECT COUNT(*) FROM '{BOUND_P}'").fetchall()[0][0]
     _mun = duckdb.sql(
         f"SELECT COUNT(*) FILTER (len(municipality) > 0) FROM '{BOUND_P}'"
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     _cw_tab = mo.ui.table(
         _cw.to_dicts(), label="Taxonomic-concept buckets in the IUCN↔GoaT crosswalk"
     )
@@ -324,7 +324,7 @@ def _(SPECIES_P, alt, duckdb):
             color=alt.value("#222"),
         )
     )
-    _levels_total = duckdb.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchone()[0]
+    _levels_total = duckdb.sql(f"SELECT COUNT(*) FROM '{SPECIES_P}'").fetchall()[0][0]
     (_bar + _lab).properties(
         width=600, height=280, title=f"The genomic evidence ladder (species, n = {_levels_total:,})"
     ).configure_axis(labelFontSize=11, titleFontSize=12).configure_title(
@@ -341,7 +341,7 @@ def _(CROSSWALK_P, SPECIES_P, duckdb, mo):
                COUNT(*) FILTER (COALESCE(c.ncbi_class, c.iucn_class) IS NOT NULL) AS any_class
         FROM '{SPECIES_P}' s
         LEFT JOIN '{CROSSWALK_P}' c ON c.iucn_sis_id = TRY_CAST(s.iucn_sis_id AS BIGINT)
-    """).fetchone()
+    """).fetchall()[0]
     mo.md(f"""
     **Class lineage**: of {_j[0]:,} species rows, **{_j[1]:,}** carry a GoaT
     lineage class from the retained IUCN↔GoaT crosswalk ({_j[1] / _j[0]:.0%});
@@ -367,7 +367,7 @@ def _(LISTS_P, alt, duckdb, h3, mo, pl):
                max(n) AS hi,
                count(*) AS cells
         FROM (SELECT len(species_ids) AS n FROM '{LISTS_P}')
-    """).fetchone()
+    """).fetchall()[0]
     _b = (
         _rich.with_columns(
             pl.when(pl.col("n") <= 50)
@@ -424,7 +424,7 @@ def _(LISTS_P, alt, duckdb, h3, mo, pl):
     )
     _cellh3 = duckdb.sql(f"""
         SELECT COUNT(*) AS cells FROM '{LISTS_P}'
-    """).fetchone()[0]
+    """).fetchall()[0][0]
     H3_GRID = h3.get_num_cells(3)
     H3_AREA = float(h3.average_hexagon_area(3, unit="km^2"))
     H3_EDGE = float(h3.average_hexagon_edge_length(3, unit="km"))
@@ -742,7 +742,7 @@ def _(CELLS_P, EXPORT_STAMP, SPECIES_P, duckdb, mo):
             COUNT(*) FILTER (m.gbif_accepted_id IS NULL) AS unmapped
         FROM species
         LEFT JOIN mapped m USING (gbif_accepted_id)
-    """).fetchone()
+    """).fetchall()[0]
     mo.md(f"""
     ## What to watch out for when using this table
     ({EXPORT_STAMP} export snapshot)

@@ -210,7 +210,8 @@ def review_baseline_links(
         "ott_extinction_overridden", "review_reason", "iucn_sis_id", "iucn_assessment_id",
         "iucn_scientific_name", "iucn_category",
     ]
-    evidence_columns = summary_columns + [
+    evidence_columns = [
+        *summary_columns,
         "candidate_tip", "ott_id", "taxon_name", "identity_basis", "queried_names",
         "agreeing_ranks", "conflicting_ranks", "source_ncbi_ids", "candidate_reason", "accepted",
     ]

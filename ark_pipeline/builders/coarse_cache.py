@@ -2,7 +2,7 @@
 """Build serving artifacts with DuckDB, then leave DuckDB off the request path.
 
 Outputs:
-  * Parquet tables consumed by ``backend/load_postgres.py``
+  * Parquet tables loaded by the API's serving store (``backend/store.py``)
   * one Tippecanoe-built PMTiles archive consumed directly by deck.gl
 """
 
@@ -48,6 +48,22 @@ TILE_ZOOM_RANGES = {
     7: {"min": 8, "max": 12},
 }
 MAX_EXPANDED_CELL_RELATIONSHIPS = 100_000_000
+# One species per DNA bucket, in the precedence of `dna_idx` in backend/store.py:
+# GoaT deficiency first, then own qualifying evidence (sampled, whatever the
+# lineage flags of older generations say; methodology §10), then family, genus
+# and species gaps. NULL lineage flags are not evidence of absence, and a species
+# of unknown GoaT state falls in no bucket rather than becoming a confirmed gap.
+_OWN = "has_dna_species_level IS NOT TRUE"
+_KNOWN = "goat_data_deficient = false"
+DNA_SCORE_PREDICATES = {
+    "gdd": "goat_data_deficient = true",
+    "fam": f"{_KNOWN} AND {_OWN} AND family_has_dna = false",
+    "gen": f"{_KNOWN} AND {_OWN} AND family_has_dna IS DISTINCT FROM false AND genus_has_dna = false",
+    "sp": f"{_KNOWN} AND family_has_dna IS DISTINCT FROM false AND genus_has_dna IS DISTINCT FROM false "
+          "AND has_dna_species_level = false",
+    "samp": f"{_KNOWN} AND (has_dna_species_level IS TRUE OR (family_has_dna IS DISTINCT FROM false "
+            "AND genus_has_dna IS DISTINCT FROM false AND has_dna_species_level IS NULL))",
+}
 SUMMARY_METRICS = {
     "total_species": "TRUE",
     "crit_endangered_count": "redlist_category = 'Critically Endangered'",
@@ -56,16 +72,10 @@ SUMMARY_METRICS = {
     "near_threatened_count": "redlist_category = 'Near Threatened'",
     "data_deficient_count": "redlist_category = 'Data Deficient'",
     "least_concern_count": "redlist_category = 'Least Concern'",
-    "missing_species_dna": (
-        "goat_data_deficient = false AND family_has_dna = true "
-        "AND genus_has_dna = true AND has_dna_species_level = false"
-    ),
-    "missing_genus_dna": (
-        "goat_data_deficient = false AND family_has_dna = true "
-        "AND genus_has_dna = false"
-    ),
-    "missing_family_dna": "goat_data_deficient = false AND family_has_dna = false",
-    "goat_data_deficient": "goat_data_deficient = true",
+    "missing_species_dna": DNA_SCORE_PREDICATES["sp"],
+    "missing_genus_dna": DNA_SCORE_PREDICATES["gen"],
+    "missing_family_dna": DNA_SCORE_PREDICATES["fam"],
+    "goat_data_deficient": DNA_SCORE_PREDICATES["gdd"],
 }
 THREAT_SCORE_PREDICATES = {
     "cr": "redlist_category = 'Critically Endangered'",
@@ -74,28 +84,6 @@ THREAT_SCORE_PREDICATES = {
     "nt": "redlist_category = 'Near Threatened'",
     "dd": "redlist_category = 'Data Deficient'",
     "lc": "redlist_category = 'Least Concern'",
-}
-DNA_SCORE_PREDICATES = {
-    # These predicates are mutually exclusive and mirror the priority CASE in
-    # backend/app.py: family, then genus, then species, otherwise sampled.
-    "gdd": "goat_data_deficient = true",
-    "fam": "goat_data_deficient = false AND family_has_dna = false",
-    "gen": (
-        "goat_data_deficient = false "
-        "AND family_has_dna IS DISTINCT FROM false AND genus_has_dna = false"
-    ),
-    "sp": (
-        "goat_data_deficient = false "
-        "AND family_has_dna IS DISTINCT FROM false "
-        "AND genus_has_dna IS DISTINCT FROM false "
-        "AND has_dna_species_level = false"
-    ),
-    "samp": (
-        "goat_data_deficient = false "
-        "AND family_has_dna IS DISTINCT FROM false "
-        "AND genus_has_dna IS DISTINCT FROM false "
-        "AND has_dna_species_level IS DISTINCT FROM false"
-    ),
 }
 JOINT_SCORE_METRICS = {
     f"priority_{threat}_{dna}_count": f"({threat_predicate}) AND ({dna_predicate})"
@@ -304,7 +292,7 @@ def validate_materialized_data(
             HAVING count(*) > 1
         )
         """
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     if duplicate_species_ids:
         failures.append(f"SpecInfo contains {duplicate_species_ids} duplicate species IDs")
 
@@ -337,7 +325,7 @@ def validate_materialized_data(
                 (SELECT coalesce(sum(total_species), 0) FROM {aggregate}) AS aggregate_relationships,
                 (SELECT count(*) FROM {aggregate}) AS aggregate_cells
             """
-        ).fetchone()
+        ).fetchall()[0]
         keys = (
             "source_cells", "source_relationships", "null_lists",
             "cells_with_duplicate_ids", "null_species_ids", "matched_relationships",
@@ -469,11 +457,11 @@ def export_parquet(
                     for resolution in resolutions
                 )}
             """
-        ).fetchone()[0])
+        ).fetchall()[0][0])
         if relationships > MAX_EXPANDED_CELL_RELATIONSHIPS:
             raise RuntimeError(
                 f"Refusing to expand {relationships:,} cell/species relationships "
-                "for PostgreSQL. Re-run with --skip-expanded-cell-species; "
+                "into cell_species.parquet. Re-run with --skip-expanded-cell-species; "
                 "cell_species_lists.parquet will preserve the compact lists."
             )
         exports["cell_species.parquet"] = f"""
@@ -566,12 +554,12 @@ def export_map_metadata(
         )
         minimum, maximum = connection.execute(
             f"SELECT MIN({score}), MAX({score}) FROM ({aggregates})"
-        ).fetchone()
+        ).fetchall()[0]
         normalized_minimum, normalized_maximum = connection.execute(
             f"SELECT MIN(({score}) / NULLIF(total_species, 0)), "
             f"MAX(({score}) / NULLIF(total_species, 0)) "
             f"FROM ({aggregates})"
-        ).fetchone()
+        ).fetchall()[0]
         domains[system.lower()] = {
             # A benchmark or regional extract can have no species in a system.
             "min": float(minimum or 0), "max": float(maximum or 0),
@@ -635,6 +623,9 @@ def export_map_metadata(
         "species_normalized_score_domains": normalized_domains,
         "reference_weights": DEFAULT_WEIGHTS,
     }
+    # Which membership the build serves (`graph.production --membership`):
+    # IUCN ranges, GBIF records only, or both. The API checks it per profile.
+    metadata["membership_source"] = os.environ.get("MEMBERSHIP_SOURCE", "iucn")
     profile_path = os.environ.get("SPATIAL_PROFILE")
     if profile_path:
         from ark_pipeline.spatial.coverage import load_spatial_profile
@@ -692,7 +683,7 @@ def export_coarse_snapshot(
     the homepage and lets the map render resolution 3 without any tile swaps.
     """
     prefixes = tuple(SYSTEM_TILE_PREFIXES[system] for system in SYSTEMS)
-    reader = connection.execute(coarse_snapshot_query()).to_arrow_reader(batch_size=TILE_FEATURE_BATCH_SIZE)
+    reader = connection.sql(coarse_snapshot_query()).to_arrow_reader(batch_size=TILE_FEATURE_BATCH_SIZE)
     table = reader.read_all()
     h3_indexes = table.column("h3_index").to_pylist()
     boundary_indexes = normalize_boundary_indexes(jurisdiction_index)
@@ -925,14 +916,14 @@ def main() -> None:
     parser.add_argument(
         "--skip-exports",
         action="store_true",
-        help="Rebuild map metadata/tiles without rewriting PostgreSQL Parquet exports.",
+        help="Rebuild map metadata/tiles without rewriting the serving Parquet exports.",
     )
     parser.add_argument(
         "--skip-expanded-cell-species",
         action="store_true",
         help=(
-            "Preserve compact cell species lists but do not create the relational "
-            "cell_species export used by the current PostgreSQL detail endpoint."
+            "Preserve compact cell species lists but do not create the optional "
+            "relational cell_species export; the API reads only the compact lists."
         ),
     )
     parser.add_argument(
@@ -985,7 +976,7 @@ def main() -> None:
                     str(resolution): {
                         "aggregate_cells": int(connection.execute(
                             f"SELECT count(*) FROM h3_res{resolution}_agg_all"
-                        ).fetchone()[0])
+                        ).fetchall()[0][0])
                     }
                     for resolution in resolutions
                 },

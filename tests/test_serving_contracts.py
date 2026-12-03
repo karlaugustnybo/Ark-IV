@@ -22,26 +22,25 @@ from backend.app import (
     tiles,
 )
 from backend.res7_tiles import REQUIRED_PARTITION_COLUMNS
-from tests.test_api import RecordingPool
+from tests.serving_fixture import open_fixture
 
 CELL7 = h3.latlng_to_cell(55, 12, 7)
 CELL3 = h3.cell_to_parent(CELL7, 3)
 
 
-class EmptyPool:
-    def __init__(self):
-        self.calls = []
-
-    async def fetchval(self, *args):
-        self.calls.append(args)
-        return None
-
-
 class ServingRequestTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = open_fixture(Path(directory.name))
+        self.addCleanup(self.store.close)
+        serving = patch("backend.app.get_store", return_value=self.store)
+        serving.start()
+        self.addCleanup(serving.stop)
+
     def test_h3_validation_normalization_and_ecosystem_filters_before_lookup(self):
-        pool = EmptyPool()
         with (
-            patch("backend.app.get_pool", return_value=pool),
+            patch.object(self.store, "cell_list", wraps=self.store.cell_list) as lookup,
             patch("backend.app._cell_boundary_memberships", return_value=[]) as geometry,
         ):
             with TestClient(Litestar([cell_species]), raise_server_exceptions=False) as client:
@@ -58,7 +57,7 @@ class ServingRequestTests(unittest.TestCase):
                 self.assertEqual(
                     client.get(f"/api/cells/{CELL3}/species?system=marinne").status_code, 400
                 )
-                self.assertEqual(pool.calls, [])
+                lookup.assert_not_called()
                 geometry.assert_not_called()
                 for system in ("", "Terrestrial", "Freshwater", "Marine"):
                     response = client.get(
@@ -69,9 +68,8 @@ class ServingRequestTests(unittest.TestCase):
                     self.assertEqual(response.json()["stats"]["total"], 0)
 
     def test_all_weights_reject_nonfinite_before_queries_and_defaults_stay_numeric(self):
-        pool = RecordingPool()
         with (
-            patch("backend.app.get_pool", return_value=pool),
+            patch.object(self.store, "species_page", wraps=self.store.species_page) as query,
             TestClient(Litestar([species_page]), raise_server_exceptions=False) as client,
         ):
             for weight in (
@@ -86,31 +84,28 @@ class ServingRequestTests(unittest.TestCase):
                 "fam",
                 "gdd",
                 "samp",
-                "cov",
             ):
-                for value in ("nan", "inf", "-inf"):
+                for value in ("nan", "inf", "-inf", "-1"):
                     self.assertEqual(
                         client.get("/api/species", params={weight: value}).status_code, 400
                     )
-            self.assertEqual(pool.calls, [])
             self.assertEqual(client.get("/api/species", params={"cr":"1e200", "fam":"1e200"}).status_code, 400)
-            self.assertEqual(pool.calls, [])
-            response = client.get("/api/species")
+            for params in ({"sort": "bogus"}, {"order": "sideways"}):
+                self.assertEqual(client.get("/api/species", params=params).status_code, 400)
+            query.assert_not_called()
+            response = client.get("/api/species", params={"score": "buckets"})
             self.assertEqual(response.status_code, 200)
-            self.assertIsInstance(response.json()["rows"][0]["priority"], float)
-            self.assertEqual(
-                pool.calls[-1][2][:11], (4.0, 3.0, 2.0, 1.0, 2.0, 0.1, 4.0, 3.0, 2.0, 0.0, 4.0)
-            )
+            # Default weights: Vulnerable (2) x missing family (4).
+            self.assertEqual(response.json()["rows"][0]["priority"], 8.0)
+            self.assertIsInstance(response.json()["rows"][-1]["priority"], float)
 
     def test_fine_unavailable_is_not_confirmed_empty_and_available_rows_are_read(self):
-        pool = EmptyPool()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             base = h3.get_base_cell_number(CELL7)
             settings = SimpleNamespace(res7_parts_dir=None)
             with (
                 patch("backend.app.settings", settings),
-                patch("backend.app.get_pool", return_value=pool),
                 patch("backend.app._cell_boundary_memberships", return_value=[]),
                 TestClient(Litestar([cell_species])) as client,
             ):
@@ -132,33 +127,39 @@ class ServingRequestTests(unittest.TestCase):
                 )
                 self.assertFalse(details()["species_data_unavailable"])
                 self.assertEqual(details()["stats"]["total"], 0)
+                # Partition IDs are integers; unknown species are dropped.
                 pq.write_table(
                     pa.Table.from_pylist(
-                        [{"h3_cell": h3.str_to_int(CELL7), "species_ids": [101]}], schema=schema
+                        [{"h3_cell": h3.str_to_int(CELL7), "species_ids": [1, 404]}], schema=schema
                     ),
                     root / f"base_{base}.parquet",
                 )
-
-                async def fetch(*args):
-                    return [
-                        dict(
-                            gbif_accepted_id="101",
-                            iucn_sis_id="101",
-                            iucn_assessment_id=None,
-                            gbif_taxon_id=None,
-                            goat_taxon_id=None,
-                            species_name="Synthetic species",
-                            family="",
-                            redlist_category="Not Assessed",
-                            has_dna_species_level=False,
-                            genus_has_dna=False,
-                            family_has_dna=False,
-                            goat_data_deficient=False,
-                        )
-                    ]
-
-                pool.fetch = fetch
+                self.assertEqual([row["species_name"] for row in details()["species"]], ["Panthera leo"])
                 self.assertEqual(details()["stats"]["total"], 1)
+
+
+class ServingLifespanTests(unittest.TestCase):
+    def test_app_loads_the_configured_generation_and_serves_it(self):
+        from backend.app import app
+        from backend.config import Settings
+        from tests.serving_fixture import ARK, write_concepts, write_generation
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # An empty environment: importing a builder loads the developer's .env.
+            with patch.dict(os.environ, {}, clear=True):
+                settings = Settings(_env_file=None, export_dir=write_generation(root), pmtiles_path=root / "none",
+                                    concept_registry_path=write_concepts(root),
+                                    serving_threads=1, duckdb_memory_limit="256MB")
+            with patch("backend.config.get_settings", return_value=settings), TestClient(app) as client:
+                self.assertEqual(client.get("/api/stats").json(), {
+                    "total": 5, "critically_endangered": 0, "edge_species": 1,
+                    "needs_dna_sampling": 3, "res3_cells": 2, "res7_cells": 1})
+                self.assertEqual(client.get("/api/health").json()["database"], "ok")
+                page = client.get("/api/species", params={"search": "panthera"}).json()
+                self.assertEqual([row["ark_id"] for row in page["rows"]], [ARK["1"], ARK["2"]])
+                self.assertEqual(client.get("/api/species", params={"range_rarity": "true"}).status_code, 503)
+                self.assertEqual(client.get("/api/species", params={"coverage_profile": "with-passage"}).status_code, 409)
 
 
 class PublicationStateTests(unittest.TestCase):
@@ -214,6 +215,7 @@ class PublicationStateTests(unittest.TestCase):
                 pmtiles_path=root / "none",
                 res7_parts_dir=raw,
                 res7_aggregate_parts_dir=aggregates,
+                gap_metrics_generation_path=None,
             )
             for base in (15, 16):
                 (raw / f"base_{base}.parquet").touch()
@@ -253,7 +255,10 @@ class PublicationStateTests(unittest.TestCase):
             metadata.write_text('{"tile_schema_version":9}')
             archive.write_bytes(b"PMTiles\x03" + b"A" * 128)
             settings = SimpleNamespace(
-                map_metadata_path=metadata, pmtiles_path=archive, res7_aggregate_parts_dir=None
+                map_metadata_path=metadata,
+                pmtiles_path=archive,
+                res7_aggregate_parts_dir=None,
+                gap_metrics_generation_path=None,
             )
             with patch("backend.app.settings", settings), TestClient(Litestar([tiles])) as client:
                 first = client.get("/tiles/map-metadata.json").json()
@@ -350,3 +355,17 @@ class MetadataExportTests(unittest.TestCase):
                     self.assertEqual(arrow.content,content*8)
                     self.assertIn('immutable',arrow.headers['cache-control'])
                 self.assertNotEqual(*tokens)
+
+
+class OpenApiContractTests(unittest.TestCase):
+    def test_committed_schema_is_what_the_server_declares(self):
+        # Frontend types are generated from openapi.json (`bun run generate:api`),
+        # so a handler change without a regenerated schema breaks clients silently.
+        from backend.app import app
+
+        committed = json.loads((Path(__file__).resolve().parents[1] / "openapi.json").read_text())
+        self.assertEqual(
+            app.openapi_schema.to_schema(), committed,
+            "openapi.json is stale: run `uv run python -m backend.export_openapi` and "
+            "`bun run generate:api` in frontend/",
+        )

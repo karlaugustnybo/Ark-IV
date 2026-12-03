@@ -1,4 +1,4 @@
-"""Run acquisition, spatial processing and serving preparation in one workflow."""
+"""Acquire sources, refresh the crosswalk, build production through the stage graph, then optional analyses."""
 
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ from rich.console import Console
 
 from ark_pipeline.cli.serving_metadata import validate_crosswalk_sources
 from ark_pipeline.cli.sources_acquire import load_manifest
-from ark_pipeline.cli.spatial_analytics import boundary_catalogue
-from ark_pipeline.cli.spatial_pairs import (
+from ark_pipeline.cli.spatial_sources import (
     DEFAULT_PROFILE,
     REPOSITORY_ROOT,
     default_duckdb_memory_limit,
@@ -32,18 +31,11 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--root", type=Path, default=Path(os.environ.get("GLOBAL_DATA_ROOT", "data/external")))
     result.add_argument("--profile", type=Path, default=Path(os.environ.get("SPATIAL_PROFILE", str(DEFAULT_PROFILE))))
-    sources = result.add_mutually_exclusive_group()
-    sources.add_argument("--spatial-root", type=Path, help="Override the profile's derived pair directory.")
-    sources.add_argument("--h3-root", type=Path, help="Use an existing serving-list pack and skip spatial export.")
     result.add_argument("--crosswalk", type=Path,
                         default=Path(os.environ['GLOBAL_CROSSWALK_PATH']) if os.environ.get('GLOBAL_CROSSWALK_PATH') else None)
     result.add_argument("--preview-root", type=Path, default=None)
-    result.add_argument("--acquire", choices=("download", "update"), help="Acquire sources before checking the crosswalk and building.")
-    result.add_argument(
-        "--build-pairs",
-        action="store_true",
-        help="Build/resume range, point, and HydroBASINS pairs before aggregation.",
-    )
+    result.add_argument("--acquire", action="store_true",
+                        help="Acquire or register stale sources (`ark sources update`) before checking the crosswalk and building.")
     result.add_argument("--crosswalk-mode", choices=("refresh", "require-current"), default="require-current",
                         help="Rebuild matches automatically, or require the supplied crosswalk to be current.")
     result.add_argument("--iucn-details-dir", type=Path, default=os.environ.get("GLOBAL_IUCN_DETAILS_DIR"))
@@ -51,11 +43,7 @@ def parser() -> argparse.ArgumentParser:
                         default=os.environ.get("GLOBAL_IUCN_METADATA_MODE", "auto"))
     result.add_argument("--reviewed-evidence-path", type=Path,
                         default=os.environ.get("GLOBAL_IUCN_REVIEWED_EVIDENCE_PATH"))
-    result.add_argument("--spatial-analytics", action="store_true", help="Build separate global range denominators from the retained memberships.")
     result.add_argument("--spatial-coverage-status", choices=('complete', 'partial', 'unknown'), default='unknown')
-    result.add_argument("--spatial-omissions", type=Path, help="Existing missing-basin relationship audit for per-species flags.")
-    result.add_argument("--spatial-jurisdictions", type=Path, help="Checked resolution-7 jurisdiction memberships for stewardship.")
-    result.add_argument("--spatial-boundary-catalogue", action="append", type=boundary_catalogue, help="Repeat framework=GeoJSON for stewardship from mapped cells.")
     result.add_argument("--spatial-weights", type=Path, help="Explicit species weights for separate range-rarity outputs.")
     result.add_argument("--dna-evidence", action='store_true', help='Build tree-independent checked DNA evidence scenarios.')
     result.add_argument("--phylogenetic", action='store_true', help="Enrich from registered tree/OTT sources and checked identity inputs.")
@@ -88,21 +76,15 @@ def preparation_plan(args: argparse.Namespace) -> tuple[list[list[str]], dict[st
                                 args.phylogenetic_baseline_review, args.phylogenetic_aggregates,
                                 args.phylogenetic_scope != 'mammals')):
         raise ValueError('Phylogenetic options require --phylogenetic and checked identity inputs')
-    if not args.spatial_analytics and any((args.spatial_omissions, args.spatial_jurisdictions, args.spatial_weights, args.spatial_boundary_catalogue)):
-        raise ValueError('Spatial analytical inputs require --spatial-analytics')
-    if args.spatial_jurisdictions and args.spatial_boundary_catalogue:
-        raise ValueError('Choose prepared jurisdictions or boundary catalogues')
-    if len(dict(args.spatial_boundary_catalogue or [])) != len(args.spatial_boundary_catalogue or []):
-        raise ValueError('Duplicate boundary framework')
     resources = resolve_resources(**{name: getattr(args, name) for name in (
         "workers", "spatial_workers", "metric_workers", "duckdb_threads", "metric_threads", "tile_threads", "tile_duckdb_threads",
     )})
-    # This new-pipeline entry point deliberately defaults to the selected profile,
-    # even if .env still points GLOBAL_H3_ROOT at the previous data pack.
+    # The membership generation is always the one this build exports, even if
+    # .env still points GLOBAL_H3_ROOT at a previous data pack.
     commands = []
     if args.acquire:
         commands.append([
-            sys.executable, "-m", "ark_pipeline.cli.sources_sync", args.acquire, "--root", str(root),
+            sys.executable, "-m", "ark_pipeline.cli.sources", "update", "--root", str(root),
         ])
     crosswalk = (args.crosswalk or root / 'derived/iucn-goat-crosswalk/current/iucn_goat_crosswalk.parquet').expanduser().resolve()
     if args.crosswalk_mode == "refresh":
@@ -112,40 +94,24 @@ def preparation_plan(args: argparse.Namespace) -> tuple[list[list[str]], dict[st
             sys.executable, "-m", "ark_pipeline.cli.crosswalk_refresh", "--root", str(root),
             "--output-root", str(crosswalk_root),
         ])
-    if args.h3_root is not None:
-        h3_root = args.h3_root.expanduser().resolve()
-    else:
-        profile = load_spatial_profile(args.profile)
-        spatial_root = (args.spatial_root or root / "derived" / profile.profile_id).expanduser().resolve()
-        h3_root = spatial_root / "serving/current"
-        if args.build_pairs:
-            commands.append([
-                sys.executable, "-m", "ark_pipeline.cli.spatial_pairs", "build",
-                "--root", str(root), "--profile", str(args.profile.expanduser().resolve()),
-                "--output-root", str(spatial_root),
-            ])
-        commands.append([
-            sys.executable, "-m", "ark_pipeline.cli.spatial_aggregate", "run",
-            "--root", str(root), "--profile", str(args.profile.expanduser().resolve()),
-            "--output-root", str(spatial_root),
-        ])
-    commands.append(["just", "global-prepare"])
     analysis_root = (args.preview_root or Path(os.environ.get("GLOBAL_PREVIEW_ROOT", str(root / "ark_iv_global_preview")))).expanduser().resolve()
-    if args.spatial_analytics:
-        commands.append([sys.executable, "-m", "ark_pipeline.cli.spatial_analytics",
-            "--h3-root", str(h3_root), "--output-root", str(analysis_root / 'analysis/spatial'),
-            "--profile", load_spatial_profile(args.profile).profile_id,
-            "--coverage-status", args.spatial_coverage_status,
-            *(['--omissions', str(args.spatial_omissions.expanduser().resolve())] if args.spatial_omissions else []),
-            *(['--jurisdictions', str(args.spatial_jurisdictions.expanduser().resolve())] if args.spatial_jurisdictions else []),
-            *[v for name, path in (args.spatial_boundary_catalogue or []) for v in ('--boundary-catalogue', f'{name}={path.expanduser().resolve()}')],
-            *(['--weights', str(args.spatial_weights.expanduser().resolve())] if args.spatial_weights else []),
-            # Written by `just global-prepare` above; enables range-rarity map sums.
-            "--species", str(analysis_root / 'build/species/species.parquet'),
-            "--species-systems", str(analysis_root / 'build/species/species_systems.parquet'),
-            "--memory-limit", os.environ.get('DUCKDB_MEMORY_LIMIT') or default_duckdb_memory_limit(),
-            "--scratch-dir", str(analysis_root / 'scratch/analysis'), "--threads", str(resources.duckdb_threads),
-            "--workers", str(resources.spatial_workers)])
+    # The stage graph: sources -> covers -> A -> serving, with range analytics and,
+    # with --tiles, the served bundle. Its membership generation is exported from A.
+    h3_root = analysis_root / "spatial/serving/current"
+    commands.append([
+        sys.executable, "-m", "ark_pipeline.cli.ark", "build", "production",
+        "--root", str(root), "--profile", str(args.profile.expanduser().resolve()),
+        "--crosswalk", str(crosswalk), "--output-root", str(analysis_root),
+        "--spatial-coverage-status", args.spatial_coverage_status,
+        "--iucn-metadata-mode", args.iucn_metadata_mode,
+        "--workers", str(resources.workers),
+        *[value for flag in ("spatial_workers", "metric_workers", "duckdb_threads", "metric_threads", "tile_threads",
+                             "tile_duckdb_threads") if getattr(args, flag) is not None
+          for value in ("--" + flag.replace("_", "-"), str(getattr(args, flag)))],
+        *(["--spatial-weights", str(args.spatial_weights.expanduser().resolve())] if args.spatial_weights else []),
+        *(["--reviewed-evidence", str(args.reviewed_evidence_path.expanduser().resolve())] if args.reviewed_evidence_path else []),
+        *(["--tiles"] if args.tiles else []),
+    ])
     if args.dna_evidence:
         commands.append([sys.executable, '-m', 'ark_pipeline.cli.dna_prepare', '--root', str(root),
             '--crosswalk', str(crosswalk), '--output-root', str(analysis_root / 'analysis/dna')])
@@ -168,8 +134,6 @@ def preparation_plan(args: argparse.Namespace) -> tuple[list[list[str]], dict[st
             '--scratch-dir', str(analysis_root / 'scratch/opportunities'),
             '--memory-limit', os.environ.get('DUCKDB_MEMORY_LIMIT') or default_duckdb_memory_limit(),
             '--threads', str(resources.duckdb_threads)])
-    if args.tiles:
-        commands.append(["just", "data-tiles"])
     preview_root = args.preview_root or Path(os.environ.get(
         "GLOBAL_PREVIEW_ROOT", str(root / "ark_iv_global_preview")
     ))
@@ -180,9 +144,7 @@ def preparation_plan(args: argparse.Namespace) -> tuple[list[list[str]], dict[st
         "GLOBAL_H3_ROOT": str(h3_root),
         "GLOBAL_CROSSWALK_PATH": str(crosswalk),
         "GLOBAL_PREVIEW_ROOT": str(preview_root.expanduser().resolve()),
-        "GLOBAL_BUILD_ROOT": str(analysis_root / 'build'),
         "GLOBAL_ADM2_ROOT": str(analysis_root / 'adm2'),
-        "GLOBAL_STATIC_DATA": str(analysis_root / 'static/data'),
         **resources.environment(),
         "DUCKDB_MEMORY_LIMIT": os.environ.get("DUCKDB_MEMORY_LIMIT") or default_duckdb_memory_limit(),
         "DUCKDB_SCRATCH_DIR": str(Path(os.environ.get("DUCKDB_SCRATCH_DIR") or root / "scratch/spatial").expanduser().resolve()),
@@ -211,16 +173,12 @@ def main(argv: list[str] | None = None) -> int:
         report["status"] = "running"
         console = Console()
         # Recording is unconditional; --ui controls terminal rendering only.
-        mapping = {"ark_pipeline.cli.sources_sync": ["acquisition"], "ark_pipeline.cli.crosswalk_refresh": ["crosswalk"],
-                   "ark_pipeline.cli.spatial_pairs": ["pairs"], "ark_pipeline.cli.spatial_aggregate": ["lists"],
-                   "ark_pipeline.cli.spatial_analytics": ["spatial_analytics"],
+        mapping = {"ark_pipeline.cli.sources": ["acquisition"], "ark_pipeline.cli.crosswalk_refresh": ["crosswalk"],
+                   "ark_pipeline.cli.ark": ["production"],
                    "ark_pipeline.cli.phylogenetic_prepare": ["phylogenetic"],
                    "ark_pipeline.cli.dna_prepare": ["dna_evidence"]}
         mapping['ark_pipeline.cli.analytical_prepare'] = ['opportunities']
-        names = []
-        for command in commands:
-            names.extend(["boundaries", "metadata", "coarse_db", "coarse_cache", "fine_metrics", "prepared_inputs"]
-                         if command == ["just", "global-prepare"] else ["tiles"] if command == ["just", "data-tiles"] else mapping[command[2]])
+        names = [name for command in commands for name in mapping[command[2]]]
         run_output = report_path.parent / "runs" / (iso_now().replace(":", "-") + "-" + uuid.uuid4().hex[:8])
         from ark_pipeline.builders.iucn_metadata import evidence_identity
 
@@ -241,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         atomic_json(report_path, report)
         crosswalk_checked = False
         for command in commands:
-            source_preparation = command[1:3] in (["-m", "ark_pipeline.cli.sources_sync"], ["-m", "ark_pipeline.cli.crosswalk_refresh"])
+            source_preparation = command[1:3] in (["-m", "ark_pipeline.cli.sources"], ["-m", "ark_pipeline.cli.crosswalk_refresh"])
             if not source_preparation and not crosswalk_checked:
                 # Check the newly acquired snapshots before expensive spatial
                 # filling, not the previous manifest before an update.
@@ -253,16 +211,9 @@ def main(argv: list[str] | None = None) -> int:
                 environment["GLOBAL_CROSSWALK_PATH"] = str(crosswalk)
                 report["crosswalk"] = environment["GLOBAL_CROSSWALK_PATH"]
                 crosswalk_checked = True
-            if command == ["just", "global-prepare"]:
-                # Pin one complete generation for the whole metadata/coarse/fine
-                # run, even if another export advances serving/current meanwhile.
-                generation = Path(overrides["GLOBAL_H3_ROOT"]).resolve(strict=True)
-                environment["GLOBAL_H3_ROOT"] = str(generation)
-                report["h3_generation"] = str(generation)
-            if command[1:3] in (["-m", "ark_pipeline.cli.dna_prepare"],
+            if command[1:3] in (["-m", "ark_pipeline.cli.ark"], ["-m", "ark_pipeline.cli.dna_prepare"],
                                   ["-m", "ark_pipeline.cli.phylogenetic_prepare"],
-                                  ["-m", "ark_pipeline.cli.analytical_prepare"],
-                                  ["-m", "ark_pipeline.cli.spatial_analytics"]):
+                                  ["-m", "ark_pipeline.cli.analytical_prepare"]):
                 # Explicit analytical CLI arguments must share the generations
                 # pinned for metadata, even if another process advances current.
                 command = list(command)
@@ -270,11 +221,17 @@ def main(argv: list[str] | None = None) -> int:
                     if flag in command:
                         command[command.index(flag) + 1] = environment[setting]
             if dashboard:
-                name = "serving" if command == ["just", "global-prepare"] else "tiles" if command == ["just", "data-tiles"] else mapping[command[2]][0]
+                name = mapping[command[2]][0]
                 measured = run_command({"name": name, "command": command}, dashboard.output, environment, dashboard, cwd=REPOSITORY_ROOT)
                 report.setdefault("stage_measurements", []).append(measured)
                 if measured["exit_code"]:
                     raise subprocess.CalledProcessError(measured["exit_code"], command)
+                if name == "production":
+                    # Later analyses read the generation this build exported, even
+                    # if another build advances serving/current meanwhile.
+                    generation = Path(overrides["GLOBAL_H3_ROOT"]).resolve()
+                    environment["GLOBAL_H3_ROOT"] = str(generation)
+                    report["h3_generation"] = str(generation)
                 # Acquisition may select a new source snapshot. An old baseline
                 # must not survive that transition without another identity check.
                 if name == "acquisition":

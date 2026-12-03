@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from ark_pipeline.dna_evidence import website_sql
+from ark_pipeline.evidence_states import check_states
 from ark_pipeline.runtime.progress import monitor_query
 from ark_pipeline.runtime.provenance import sha256
 from ark_pipeline.runtime.resources import configure_duckdb
@@ -163,6 +164,10 @@ def _build_global_species(
             connection.execute(
                 "ALTER TABLE crosswalk ADD COLUMN goat_iucn_sis_confirmed BOOLEAN"
             )
+        if "match_status" not in crosswalk_columns:
+            # Without it an unmatched row cannot be told apart from an
+            # unresolved review, so its evidence reason is no_source_record.
+            connection.execute("ALTER TABLE crosswalk ADD COLUMN match_status VARCHAR")
         connection.execute(
             """
             CREATE TEMP TABLE assessments AS
@@ -378,7 +383,7 @@ def _build_global_species(
 
         connection.execute(
             """
-            CREATE TEMP TABLE species_base AS
+            CREATE TEMP TABLE species_evidence AS
             SELECT
                 cast(c.iucn_sis_id AS VARCHAR) AS gbif_accepted_id,
                 cast(c.iucn_sis_id AS VARCHAR) AS iucn_sis_id,
@@ -395,30 +400,21 @@ def _build_global_species(
                     WHEN 'Lower Risk/least concern' THEN 'Least Concern'
                     ELSE coalesce(c.iucn_redlist_category, 'Not Assessed')
                 END AS redlist_category,
-                CASE
-                    WHEN coalesce(c.safe_for_automatic_species_trait_transfer, false)
-                         AND coalesce(g.has_qualifying_dna_evidence, false)
-                        THEN true
-                    ELSE false
-                END AS has_dna_species_level,
-                EXISTS (
+                coalesce(c.safe_for_automatic_species_trait_transfer, false)
+                    AND coalesce(g.has_qualifying_dna_evidence, false) AS has_dna_species_level,
+                -- A species with its own qualifying evidence represents its genus
+                -- and family, even when the lineage names are not verified NCBI
+                -- ranks and so cannot seed covered_lineages (methodology §10).
+                has_dna_species_level OR EXISTS (
                     SELECT 1 FROM covered_lineages l
-                    WHERE l.kingdom = CASE upper(coalesce(nullif(c.ncbi_kingdom, ''), c.iucn_kingdom))
-                        WHEN 'ANIMALIA' THEN 'METAZOA'
-                        WHEN 'PLANTAE' THEN 'VIRIDIPLANTAE'
-                        ELSE upper(coalesce(nullif(c.ncbi_kingdom, ''), c.iucn_kingdom))
-                      END
-                      AND l.family = upper(coalesce(nullif(c.ncbi_family, ''), c.iucn_family))
-                      AND l.genus = upper(coalesce(nullif(c.ncbi_genus, ''), c.iucn_genus))
+                    WHERE l.kingdom = c.lineage_kingdom
+                      AND l.family = c.lineage_family
+                      AND l.genus = c.lineage_genus
                 ) AS genus_has_dna,
-                EXISTS (
+                has_dna_species_level OR EXISTS (
                     SELECT 1 FROM covered_lineages l
-                    WHERE l.kingdom = CASE upper(coalesce(nullif(c.ncbi_kingdom, ''), c.iucn_kingdom))
-                        WHEN 'ANIMALIA' THEN 'METAZOA'
-                        WHEN 'PLANTAE' THEN 'VIRIDIPLANTAE'
-                        ELSE upper(coalesce(nullif(c.ncbi_kingdom, ''), c.iucn_kingdom))
-                      END
-                      AND l.family = upper(coalesce(nullif(c.ncbi_family, ''), c.iucn_family))
+                    WHERE l.kingdom = c.lineage_kingdom
+                      AND l.family = c.lineage_family
                 ) AS family_has_dna,
                 c.matched_ncbi_species_taxid IS NULL OR g.taxon_id IS NULL
                     AS goat_data_deficient,
@@ -447,14 +443,96 @@ def _build_global_species(
                 cast(c.goat_redlist_sis_id_agrees AS BOOLEAN)
                     AS goat_redlist_sis_id_agrees,
                 cast(c.goat_redlist_category_agrees AS BOOLEAN)
-                    AS goat_redlist_category_agrees
-            FROM crosswalk c
+                    AS goat_redlist_category_agrees,
+                -- Why species-level evidence cannot be read; NULL when it can.
+                CASE
+                    WHEN c.matched_ncbi_species_taxid IS NULL
+                         AND c.match_status = 'REVIEW_UNRESOLVED' THEN 'ambiguous_match'
+                    WHEN c.matched_ncbi_species_taxid IS NULL OR g.taxon_id IS NULL
+                        THEN 'no_source_record'
+                    WHEN NOT coalesce(c.safe_for_automatic_species_trait_transfer, false)
+                        THEN 'unsafe_identity'
+                END AS identity_gap,
+                -- A relative's evidence is readable only through verified ranks.
+                coalesce(
+                    nullif(c.lineage_kingdom, '') IS NOT NULL
+                    AND c.lineage_family IN (SELECT family FROM verified_goat_families),
+                    false
+                ) AS family_verified,
+                coalesce(
+                    nullif(c.lineage_kingdom, '') IS NOT NULL
+                    AND c.lineage_family IN (SELECT family FROM verified_goat_families)
+                    AND EXISTS (
+                        SELECT 1 FROM verified_goat_genera v
+                        WHERE v.family = c.lineage_family AND v.genus = c.lineage_genus
+                    ),
+                    false
+                ) AS genus_verified
+            FROM (
+                SELECT
+                    *,
+                    CASE upper(coalesce(nullif(ncbi_kingdom, ''), iucn_kingdom))
+                        WHEN 'ANIMALIA' THEN 'METAZOA'
+                        WHEN 'PLANTAE' THEN 'VIRIDIPLANTAE'
+                        ELSE upper(coalesce(nullif(ncbi_kingdom, ''), iucn_kingdom))
+                    END AS lineage_kingdom,
+                    upper(coalesce(nullif(ncbi_family, ''), iucn_family)) AS lineage_family,
+                    upper(coalesce(nullif(ncbi_genus, ''), iucn_genus)) AS lineage_genus
+                FROM crosswalk
+            ) c
             LEFT JOIN goat_traits g
               ON g.taxon_id = c.matched_ncbi_species_taxid
             LEFT JOIN gbif_name_matches gbif
               ON gbif.canonical_name = lower(trim(c.iucn_scientific_name))
             LEFT JOIN edge_species edge
               ON edge.iucn_sis_id = cast(c.iucn_sis_id AS VARCHAR)
+            """
+        )
+        # Companion states (`ark_pipeline.evidence_states`); the booleans are unchanged.
+        connection.execute(
+            """
+            CREATE TEMP TABLE species_base AS
+            SELECT
+                * EXCLUDE (identity_gap, family_verified, genus_verified),
+                CASE
+                    WHEN has_dna_species_level THEN 'true'
+                    WHEN identity_gap = 'unsafe_identity' THEN 'withheld'
+                    WHEN identity_gap IS NOT NULL THEN 'unknown'
+                    ELSE 'false'
+                END AS has_dna_species_level_state,
+                CASE WHEN NOT has_dna_species_level
+                    THEN coalesce(identity_gap, 'no_qualifying_record')
+                END AS has_dna_species_level_reason,
+                CASE
+                    WHEN genus_has_dna THEN 'true'
+                    WHEN NOT genus_verified THEN 'unknown'
+                    ELSE 'false'
+                END AS genus_has_dna_state,
+                CASE
+                    WHEN genus_has_dna THEN NULL
+                    WHEN NOT genus_verified THEN 'unresolved_lineage'
+                    ELSE 'no_qualifying_relative'
+                END AS genus_has_dna_reason,
+                CASE
+                    WHEN family_has_dna THEN 'true'
+                    WHEN NOT family_verified THEN 'unknown'
+                    ELSE 'false'
+                END AS family_has_dna_state,
+                CASE
+                    WHEN family_has_dna THEN NULL
+                    WHEN NOT family_verified THEN 'unresolved_lineage'
+                    ELSE 'no_qualifying_relative'
+                END AS family_has_dna_reason,
+                CASE
+                    WHEN has_ebp_criteria_evidence THEN 'true'
+                    WHEN identity_gap = 'unsafe_identity' THEN 'withheld'
+                    WHEN identity_gap IS NOT NULL THEN 'unknown'
+                    ELSE 'false'
+                END AS has_ebp_criteria_evidence_state,
+                CASE WHEN NOT has_ebp_criteria_evidence
+                    THEN coalesce(identity_gap, 'no_qualifying_record')
+                END AS has_ebp_criteria_evidence_reason
+            FROM species_evidence
             """
         )
 
@@ -528,7 +606,7 @@ def _build_global_species(
                 NULL::VARCHAR AS spatial_metadata_provenance,
                 NULL::VARCHAR AS spatial_metadata_conflicts
             FROM species_base
-            UNION ALL
+            UNION ALL BY NAME
             SELECT
                 m.gbif_accepted_id,
                 m.gbif_accepted_id AS iucn_sis_id,
@@ -553,6 +631,15 @@ def _build_global_species(
                 false AS goat_iucn_sis_confirmed,
                 NULL::BOOLEAN AS goat_redlist_sis_id_agrees,
                 NULL::BOOLEAN AS goat_redlist_category_agrees,
+                -- No crosswalk row: no identity through which evidence could be read.
+                'unknown' AS has_dna_species_level_state,
+                'unresolved_identity' AS has_dna_species_level_reason,
+                'unknown' AS genus_has_dna_state,
+                'unresolved_identity' AS genus_has_dna_reason,
+                'unknown' AS family_has_dna_state,
+                'unresolved_identity' AS family_has_dna_reason,
+                'unknown' AS has_ebp_criteria_evidence_state,
+                'unresolved_identity' AS has_ebp_criteria_evidence_reason,
                 CASE WHEN r.species_name IS NOT NULL THEN 'spatial_only' ELSE 'unresolved' END AS metadata_status,
                 r.source_category AS spatial_redlist_category,
                 r.provenance AS spatial_metadata_provenance,
@@ -609,7 +696,7 @@ def _build_global_species(
             if source in assessment_columns:
                 if connection.execute(f'''SELECT count(*) FROM (
                     SELECT internalTaxonId, assessmentId FROM assessments
-                    GROUP BY 1,2 HAVING count(DISTINCT nullif("{source}", '')) > 1)''').fetchone()[0]:
+                    GROUP BY 1,2 HAVING count(DISTINCT nullif("{source}", '')) > 1)''').fetchall()[0][0]:
                     raise ValueError(f'Conflicting assessment attribute: {source}')
                 connection.execute(f"""UPDATE species SET "{target}" = nullif(a."{source}", '')
                     FROM (SELECT internalTaxonId, assessmentId, max(nullif("{source}", '')) AS "{source}"
@@ -617,6 +704,7 @@ def _build_global_species(
                     AND species.iucn_sis_id = a.internalTaxonId""")
         connection.execute('ALTER TABLE species ADD COLUMN iucn_attributes_source_sha256 VARCHAR')
         connection.execute('UPDATE species SET iucn_attributes_source_sha256=? WHERE iucn_assessment_id IS NOT NULL', [sha256(assessments_path)])
+        evidence_states = check_states(connection, "species")
         species_path = output_dir / "species.parquet"
         systems_path = output_dir / "species_systems.parquet"
         connection.execute(
@@ -640,7 +728,7 @@ def _build_global_species(
                 FROM species s ANTI JOIN species_systems e USING (gbif_accepted_id)
                 ORDER BY s.gbif_accepted_id
             """).fetchall()]
-        unresolved_labels = connection.execute("SELECT count(*) FROM species WHERE metadata_status='unresolved'").fetchone()[0]
+        unresolved_labels = connection.execute("SELECT count(*) FROM species WHERE metadata_status='unresolved'").fetchall()[0][0]
         counts = connection.execute(
             """
             SELECT
@@ -666,7 +754,7 @@ def _build_global_species(
                     WHERE goat_redlist_category_agrees IS NOT NULL
                       AND NOT goat_redlist_category_agrees)
             """
-        ).fetchone()
+        ).fetchall()[0]
         missing_ids = [
             row[0]
             for row in connection.execute(
@@ -678,7 +766,7 @@ def _build_global_species(
         connection.close()
 
     report = {
-        "version": 4,
+        "version": 5,
         "iucn_api_enrichment": iucn_enrichment,
         "spatial_metadata_recovered": len(recovered),
         "species_without_ecosystem_metadata": len(ecosystem_gaps),
@@ -701,6 +789,8 @@ def _build_global_species(
         "species_with_goat_redlist_status": int(counts[12]),
         "species_with_goat_redlist_agreement_checked": int(counts[13]),
         "species_with_goat_redlist_disagreement": int(counts[14]),
+        # {field: {state: {reason: species}}}; the reason is "" for true.
+        "evidence_states": evidence_states,
         "inputs": {
             "crosswalk": str(crosswalk_path),
             "assessments": str(assessments_path),

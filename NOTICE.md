@@ -118,12 +118,13 @@ source archive and geometry are not mirrored by this repository.
 
 ### Basemap
 
-The interactive map displays **© OpenStreetMap contributors © CARTO** in the
-map attribution control. OpenStreetMap data is available under ODbL; CARTO's
-Voyager basemap is used under CARTO's applicable terms.
+The interactive map displays **© OpenFreeMap © OpenMapTiles © OpenStreetMap
+contributors** in the map attribution control. OpenStreetMap data is available
+under ODbL; the vector tiles come from OpenFreeMap using the OpenMapTiles schema.
 
 - OpenStreetMap copyright: https://www.openstreetmap.org/copyright
-- CARTO attribution: https://carto.com/attributions
+- OpenFreeMap: https://openfreemap.org
+- OpenMapTiles: https://www.openmaptiles.org/
 
 ## Software licence status
 

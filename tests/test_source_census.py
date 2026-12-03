@@ -17,9 +17,8 @@ import pyogrio
 import shapely
 from shapely.geometry import MultiPolygon, Polygon, box
 
-from ark_pipeline.cli.benchmark_pipeline import DEFAULT_PROFILE, source_scan
-from ark_pipeline.cli.benchmark_sample import SIZE_BREAKS, _size_bin
-from ark_pipeline.cli.spatial_pairs import exclusion_reason_values, iter_arrow_batches
+from ark_pipeline.cli.benchmark_sample import DEFAULT_PROFILE, SIZE_BREAKS, _size_bin, source_scan
+from ark_pipeline.cli.spatial_sources import exclusion_reason_values, iter_arrow_batches
 from ark_pipeline.runtime.provenance import atomic_json, sha256
 from ark_pipeline.spatial.census import census_bounds, iter_census_batches, read_census_bounds
 from ark_pipeline.spatial.coverage import load_spatial_profile
@@ -154,11 +153,11 @@ class SourceCensusTests(unittest.TestCase):
         self.write_layer(path, [box(0, 0, 1, 1)])
         config = {**self.register(path), 'census_cache': str(self.root / 'census')}
         source_scan(config)
-        with patch('ark_pipeline.cli.benchmark_pipeline.iter_census_batches', side_effect=AssertionError('rescanned')):
+        with patch('ark_pipeline.cli.benchmark_sample.iter_census_batches', side_effect=AssertionError('rescanned')):
             source_scan(config)
         report = json.loads((self.root / 'out/population.json').read_text())
         self.assertTrue(report['archives'][0]['reused'])
-        with patch('ark_pipeline.cli.benchmark_pipeline.dependency_identity', return_value={'reader': 'changed'}):
+        with patch('ark_pipeline.cli.benchmark_sample.dependency_identity', return_value={'reader': 'changed'}):
             source_scan(config)
         report = json.loads((self.root / 'out/population.json').read_text())
         self.assertFalse(report['archives'][0]['reused'])

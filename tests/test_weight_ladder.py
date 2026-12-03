@@ -41,8 +41,10 @@ class WeightLadderTests(unittest.TestCase):
         # Unknown GoaT state must never become confirmed family absence.
         self.assertEqual(outputs[rows.index((None, False, False, False))][0], 0)
         self.assertEqual(outputs[rows.index((True, False, False, False))][0], 4)
-        self.assertEqual(outputs[rows.index((False, False, True, True))][0], 4)
-        self.assertEqual(outputs[rows.index((False, None, False, True))][0], 3)
+        # Own species evidence outranks contradictory lineage flags (methodology §10).
+        self.assertEqual(outputs[rows.index((False, False, True, True))][0], 0)
+        self.assertEqual(outputs[rows.index((False, None, False, True))][0], 0)
+        self.assertEqual(outputs[rows.index((False, None, False, False))][0], 3)
 
     def test_threat_states_execute_like_production(self):
         categories = [
@@ -73,9 +75,9 @@ class WeightLadderTests(unittest.TestCase):
             result = con.sql(f"""
                 SELECT {wl.threat_weight_sql("category")} *
                        {wl.dna_weight_sql("unknown", "family", "genus", "species")}
-                FROM (VALUES ('Endangered', false, true, false, true))
+                FROM (VALUES ('Endangered', false, true, false, false))
                   flags(category, unknown, family, genus, species)
-            """).fetchone()[0]
+            """).fetchall()[0][0]
         self.assertEqual(result, DEFAULT_WEIGHTS["en"] * DEFAULT_WEIGHTS["gen"])
 
 

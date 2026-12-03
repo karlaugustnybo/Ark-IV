@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-import contextlib
-import io
-import json
-import sys
 import tempfile
 import unittest
 import zipfile
@@ -12,24 +8,35 @@ from unittest.mock import patch
 
 import geopandas as gpd
 import numpy as np
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pyogrio
 from shapely.geometry import Point, Polygon, box
 
-from ark_pipeline.cli.sources_check_hydrobasins import audit, main
-from ark_pipeline.cli.spatial_pairs import (
-    BASIN_RELATION_SCHEMA,
-    _initialize_worker,
-    build_hydrobasin_index,
+from ark_pipeline.cli.spatial_sources import (
     hydrobasin_files,
     inspect_hydrobasin_archive,
     resolve_hydrobasin_id_field,
 )
+from ark_pipeline.covers.build import build_covers
+from ark_pipeline.covers.rows import BasinGeometries, Inputs, ingest
+from ark_pipeline.covers.units import read_index, read_unit
 from ark_pipeline.runtime.provenance import sha256
-from ark_pipeline.spatial.coverage import GeometryCoverageError, load_spatial_profile
+from ark_pipeline.spatial.coverage import (
+    GeometryCoverageError,
+    exact_intersecting_cells_native,
+    load_spatial_profile,
+)
 
-PROFILE = Path("config/spatial_semantics_iucn_richness_v3.toml")
+PROFILE = Path("config/profiles/richness-v3.toml")
+POLYGON = box(12.56, 55.67, 12.57, 55.68)
+
+
+def covered(records: list[dict], requested: list[int], root: Path, profile) -> dict[int, set[int]]:
+    """Cover the requested basins as the production rows and covers stages do; cells per HYBAS_ID."""
+    basins = BasinGeometries(records, requested, profile)
+    ingest(Inputs([basins]), root / "rows")
+    build_covers([basins], root / "rows/rows.parquet", root / "covers", profile, "fixture")
+    return {int(entry.unit_id.split(":")[1]): set(read_unit(root / "covers", entry)[0].tolist())
+            for entry in read_index(root / "covers")}
 
 
 class HydrobasinSourceTests(unittest.TestCase):
@@ -54,65 +61,18 @@ class HydrobasinSourceTests(unittest.TestCase):
             self.assertEqual(report["status"], "failed")
             self.assertEqual(report["errors"], ["fixture: expected EPSG:4326, found EPSG:3857"])
 
-    def test_duplicate_requested_ids_fail_before_filling(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            relations = root / "basin_species.parquet"
-            pq.write_table(pa.Table.from_pydict({"hybas_id": [1080000010], "iucn_sis_id": [1]},
-                                              schema=BASIN_RELATION_SCHEMA), relations)
-            record = {"logical_name": "hybas_af_lev01-12_v1c.zip", "resolved_path": root / "fixture.zip",
-                      "release": "fixture", "bytes": 1, "sha256": "synthetic"}
-            with patch("pyogrio.read_info", return_value={"fields": ["HYBAS_ID"]}), patch(
-                "pyogrio.read_arrow", return_value=({}, pa.table({"HYBAS_ID": [1080000010] * 2})),
-            ), patch(
-                "ark_pipeline.cli.spatial_pairs._polyfill_wkb", side_effect=AssertionError("filled"),
-            ):
-                with self.assertRaisesRegex(ValueError, "duplicate HYBAS_ID"):
-                    build_hydrobasin_index([relations], [record], root / "out", load_spatial_profile(PROFILE),
-                                          "fixture", None, scratch_dir=root / "scratch",
-                                          memory_limit="256MB", threads=1, force=False)
-            self.assertFalse((root / "out/hydrobasins/receipt.json").exists())
-
     def test_invalid_missingness_policy_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "profile.toml"
-            path.write_text(PROFILE.read_text().replace("[hydrobasin_coverage]",
-                            '[hydrobasin_coverage]\nmissing_geometry_policy = "silent-zero"'))
+            path.write_text(f'extends = "{PROFILE.stem}"\n[spatial.hydrobasin_coverage]\n'
+                            'missing_geometry_policy = "silent-zero"\n')
             with self.assertRaisesRegex(ValueError, "missing_geometry_policy"):
                 load_spatial_profile(path)
 
-    def test_checker_distinguishes_invalid_polygon_and_unsupported_ids(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            path = root / "archives/fixture/basin_species.parquet"
-            path.parent.mkdir(parents=True)
-            pq.write_table(pa.Table.from_pydict({"hybas_id": [1080000010, 1080000010, 42],
-                                               "iucn_sis_id": [1, 2, 3]}, schema=BASIN_RELATION_SCHEMA), path)
-            record = {"logical_name": "hybas_af_lev01-12_v1c.zip", "source_id": "hydrobasins",
-                      "resolved_path": root / "fixture.zip", "sha256": "synthetic", "bytes": 1}
-            class Reader:
-                def __enter__(self):
-                    return {"geometry_name": "wkb_geometry"}, [pa.record_batch({
-                        "HYBAS_ID": [1080000010], "wkb_geometry": pa.array([None], type=pa.binary()),
-                    })]
-                def __exit__(self, *args):
-                    return False
-            with patch("ark_pipeline.cli.sources_check_hydrobasins.hydrobasin_files", return_value=[record]), patch(
-                "ark_pipeline.cli.sources_check_hydrobasins.load_manifest", return_value={},
-            ), patch("pyogrio.read_info", return_value={"fields": ["HYBAS_ID"]}), patch(
-                "pyogrio.open_arrow", return_value=Reader(),
-            ):
-                report = audit(root, root)
-            self.assertEqual(report["unique_requested_ids"], 2)
-            self.assertEqual(report["unique_matching_ids"], 0)
-            self.assertEqual(report["missing_distinct_relationships"], 3)
-            self.assertEqual(report["all_distinct_basin_species_relationships"], 3)
-            self.assertEqual(report["unsupported_ids"], [42])
-            self.assertEqual(report["scans"][0]["empty_or_nonpolygon_ids"], [1080000010])
 
 
-class HydrobasinCheckerSelectionTests(unittest.TestCase):
-    """Exercise real GDAL layers and the checker CLI against strict H3 builds."""
+class BasinSelectionTests(unittest.TestCase):
+    """Real GDAL layers through the source inspector and the basin geometry reader."""
 
     @staticmethod
     def archive(root, prefix, identifiers, geometries, *, island=False, column=None, complete=False):
@@ -135,155 +95,75 @@ class HydrobasinCheckerSelectionTests(unittest.TestCase):
                 "source_id": "hydrobasins-iucn-islands" if island else "hydrobasins",
                 "release": "synthetic", "bytes": path.stat().st_size, "sha256": sha256(path)}
 
-    @staticmethod
-    def register(root, record, identifier):
-        relations = root / "archives/fixture/basin_species.parquet"
-        relations.parent.mkdir(parents=True)
-        pq.write_table(pa.Table.from_pydict({"hybas_id": [identifier], "iucn_sis_id": [1]},
-                                          schema=BASIN_RELATION_SCHEMA), relations)
-        source = record["source_id"]
-        sources = {"hydrobasins": {"validation_status": "passed", "release": "v1c", "files": []}}
-        sources[source] = {"validation_status": "passed", "release": record["release"], "files": [{
-            key: value for key, value in record.items() if key not in {"resolved_path", "source_id", "release"}
-        } | {"path": record["logical_name"]}]}
-        (root / "acquisition").mkdir()
-        (root / "acquisition/current.json").write_text(json.dumps({"schema_version": 1, "sources": sources}))
-        return relations
-
-    def test_accepted_key_casing_works_through_inspector_checker_and_builder(self):
+    def test_accepted_key_casing_works_through_inspector_and_covers(self):
         profile = load_spatial_profile(PROFILE)
-        _initialize_worker(profile)
+        cells = set(exact_intersecting_cells_native(POLYGON, profile).cells.tolist())
         for source in ("standard", "lake", "island"):
             for column in ("HYBAS_ID", "hybas_id", "HyBaS_Id"):
                 with self.subTest(source=source, column=column), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
                     island = source == "island"
                     identifier = 100000010 if island else 1080000010
-                    record = self.archive(root, "hybas_lake" if source == "lake" else "hybas",
-                                          [identifier], [box(12.56, 55.67, 12.57, 55.68)],
+                    record = self.archive(root, "hybas_lake" if source == "lake" else "hybas", [identifier], [POLYGON],
                                           island=island, column=column, complete=True)
-                    relations = self.register(root, record, identifier)
                     self.assertEqual(inspect_hydrobasin_archive(record, deep=True)["status"], "ready")
-                    self.assertEqual(audit(root, root)["unique_matching_ids"], 1)
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        result = build_hydrobasin_index(
-                            [relations], [record], root / "out", profile, "synthetic", None,
-                            scratch_dir=root / "scratch", memory_limit="256MB", threads=1, force=False,
-                        )
-                    self.assertEqual(result["coverage_status"], "complete")
-                    cells = pq.read_table(result["path"])
-                    self.assertGreater(cells.num_rows, 0)
-                    self.assertEqual(set(cells["hybas_id"].to_pylist()), {identifier})
+                    self.assertEqual(covered([record], [identifier], root, profile), {identifier: cells})
 
-    def test_missing_key_fails_consistently_before_replacing_outputs(self):
+    def test_missing_key_fails_in_inspector_and_reader(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            record = self.archive(root, "hybas", [100000010], [box(12.56, 55.67, 12.57, 55.68)],
-                                  island=True, column="OTHER_ID")
-            relations = self.register(root, record, 100000010)
+            record = self.archive(root, "hybas", [100000010], [POLYGON], island=True, column="OTHER_ID")
             report = inspect_hydrobasin_archive(record, deep=True)
             self.assertEqual(report["status"], "failed")
             self.assertEqual(report["errors"], [f"{Path(record['logical_name']).stem}: missing HYBAS_ID"])
             with self.assertRaisesRegex(ValueError, "missing HYBAS_ID"):
-                audit(root, root)
-            prior = root / "out/hydrobasins"
-            valid_root = root / "valid"
-            valid_root.mkdir()
-            valid_record = self.archive(valid_root, "hybas", [100000010],
-                                        [box(12.56, 55.67, 12.57, 55.68)], island=True)
-            profile = load_spatial_profile(PROFILE)
-            _initialize_worker(profile)
-            with contextlib.redirect_stdout(io.StringIO()):
-                build_hydrobasin_index([relations], [valid_record], root / "out", profile,
-                                      "synthetic", None, scratch_dir=root / "scratch",
-                                      memory_limit="256MB", threads=1, force=False)
-            paths = [prior / name for name in ("basin_cells.parquet", "basin_audit.parquet", "receipt.json")]
-            prior_bytes = {path: path.read_bytes() for path in paths}
-            with self.assertRaisesRegex(ValueError, "missing HYBAS_ID"):
-                build_hydrobasin_index([relations], [record], root / "out", load_spatial_profile(PROFILE),
-                                      "synthetic", None, scratch_dir=root / "scratch",
-                                      memory_limit="256MB", threads=1, force=True)
-            for path in paths:
-                self.assertEqual(path.read_bytes(), prior_bytes[path])
-            self.assertEqual(set(prior.iterdir()), set(paths))
+                BasinGeometries([record], [100000010], load_spatial_profile(PROFILE))
 
     def test_ambiguous_key_casing_is_rejected_by_shared_rule(self):
         with self.assertRaisesRegex(ValueError, "synthetic: ambiguous HYBAS_ID fields"):
             resolve_hydrobasin_id_field(["HYBAS_ID", "hybas_id"], layer="synthetic")
 
-    def test_cli_and_builder_use_the_same_winning_source(self):
-        polygon = box(12.56, 55.67, 12.57, 55.68)
+    def test_the_winning_source_is_covered_and_never_falls_back(self):
         basin = 1080000010
         # Invalid winning geometry must never trigger fallback to standard.
         cases = [
-            ("standard-only", basin, [polygon], None, True),
-            ("absent-lake-id", basin, [polygon], [polygon], True),
-            ("valid-lake", basin, [None], [polygon], True),
-            ("null-lake", basin, [polygon], [None], False),
-            ("empty-lake", basin, [polygon], [Polygon()], False),
-            ("nonpolygon-lake", basin, [polygon], [Point(12.56, 55.67)], False),
+            ("standard-only", basin, [POLYGON], None, True),
+            ("absent-lake-id", basin, [POLYGON], [POLYGON], True),
+            ("valid-lake", basin, [None], [POLYGON], True),
+            ("null-lake", basin, [POLYGON], [None], False),
+            ("empty-lake", basin, [POLYGON], [Polygon()], False),
+            ("nonpolygon-lake", basin, [POLYGON], [Point(12.56, 55.67)], False),
             ("missing-standard-geometry", basin, [None], None, False),
-            ("valid-island", 100000010, [polygon], None, True),
+            ("valid-island", 100000010, [POLYGON], None, True),
             ("missing-island-geometry", 100000010, [None], None, False),
-            ("unselected-standard-duplicates", basin, [polygon, polygon], [polygon], True),
+            ("unselected-standard-duplicates", basin, [POLYGON, POLYGON], [POLYGON], True),
         ]
         profile = load_spatial_profile(PROFILE)
-        _initialize_worker(profile)
+        cells = set(exact_intersecting_cells_native(POLYGON, profile).cells.tolist())
         for name, identifier, standard, lake, usable in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                relations = root / "archives/fixture/basin_species.parquet"
-                relations.parent.mkdir(parents=True)
-                pq.write_table(pa.Table.from_pydict(
-                    {"hybas_id": [identifier] * 3, "iucn_sis_id": [1, 2, 2]},
-                    schema=BASIN_RELATION_SCHEMA,
-                ), relations)
                 records = [self.archive(root, "hybas", [identifier] * len(standard), standard,
                                         island=identifier == 100000010)]
                 if lake is not None:
                     lake_id = basin + 1 if name == "absent-lake-id" else basin
                     records.append(self.archive(root, "hybas_lake", [lake_id], lake))
-                output = root / "report.json"
-                with patch("ark_pipeline.cli.sources_check_hydrobasins.hydrobasin_files", return_value=records), patch(
-                    "ark_pipeline.cli.sources_check_hydrobasins.load_manifest", return_value={},
-                ), patch.object(sys, "argv", ["checker", "--root", str(root), "--relations-root", str(root),
-                                              "--output", str(output)]), contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(main(), 0 if usable else 2)
-                report = json.loads(output.read_text())
-                self.assertEqual(report["unique_matching_ids"], int(usable))
-                self.assertEqual(report["unique_missing_ids"], int(not usable))
-                self.assertEqual(report["missing_distinct_relationships"], 0 if usable else 2)
-                self.assertEqual(report["all_distinct_basin_species_relationships"], 2)
-                if name in {"null-lake", "empty-lake"}:
-                    self.assertEqual(report["unique_standard_matching_ids"], 1)
-                    self.assertEqual(report["unique_recovered_ids"], 0)
-                kwargs = dict(scratch_dir=root / "scratch", memory_limit="256MB", threads=1, force=False)
                 if usable:
-                    result = build_hydrobasin_index([relations], records, root / "out", profile,
-                                                   "synthetic", None, **kwargs)
-                    self.assertGreater(pq.read_table(result["path"]).num_rows, 0)
+                    self.assertEqual(covered(records, [identifier], root, profile), {identifier: cells})
                 else:
                     with self.assertRaises(GeometryCoverageError):
-                        build_hydrobasin_index([relations], records, root / "out", profile,
-                                              "synthetic", None, **kwargs)
-                    self.assertFalse((root / "out/hydrobasins/receipt.json").exists())
+                        covered(records, [identifier], root, profile)
+                    self.assertEqual(read_index(root / "covers"), [])
 
-    def test_selected_duplicates_fail_in_checker_and_builder(self):
+    def test_selected_duplicates_fail(self):
         for island in (False, True):
             with self.subTest(island=island), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 identifier = 100000010 if island else 1080000010
-                relations = root / "archives/fixture/basin_species.parquet"
-                relations.parent.mkdir(parents=True)
-                pq.write_table(pa.Table.from_pydict({"hybas_id": [identifier], "iucn_sis_id": [1]},
-                                                  schema=BASIN_RELATION_SCHEMA), relations)
-                polygon = box(12.56, 55.67, 12.57, 55.68)
-                records = [self.archive(root, "hybas_lake", [identifier] * 2, [polygon, polygon], island=island)]
-                with patch("ark_pipeline.cli.sources_check_hydrobasins.hydrobasin_files", return_value=records), patch(
-                    "ark_pipeline.cli.sources_check_hydrobasins.load_manifest", return_value={},
-                ), self.assertRaisesRegex(ValueError, "duplicate HYBAS_ID"):
-                    audit(root, root)
+                records = [self.archive(root, "hybas_lake", [identifier] * 2, [POLYGON, POLYGON], island=island)]
                 with self.assertRaisesRegex(ValueError, "duplicate HYBAS_ID"):
-                    build_hydrobasin_index([relations], records, root / "out", load_spatial_profile(PROFILE),
-                                          "synthetic", None, scratch_dir=root / "scratch",
-                                          memory_limit="256MB", threads=1, force=False)
+                    BasinGeometries(records, [identifier], load_spatial_profile(PROFILE))
+
+
+if __name__ == "__main__":
+    unittest.main()

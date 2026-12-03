@@ -1,7 +1,7 @@
 <script lang="ts">
-  import SourceLink from '$lib/components/SourceLink.svelte';
-  import { gbifSpeciesUrl, goatTaxonUrl, iucnSpeciesUrl } from '$lib/sourceLinks';
-  import type { SpeciesSortKey, SpeciesTableRow } from '$lib/species-table';
+  import SourceLink from '#lib/components/SourceLink.svelte';
+  import { gbifSpeciesUrl, goatTaxonUrl, iucnSpeciesUrl } from '#lib/sourceLinks.ts';
+  import type { SpeciesSortKey, SpeciesTableRow } from '#lib/species-table.ts';
 
   export let rows: SpeciesTableRow[] = [];
   export let sort: SpeciesSortKey = 'priority';
@@ -33,12 +33,14 @@
   // identity, incomplete baseline) still have an upper bound; unplaced ones do not.
   const unavailable: Record<string, string> = {
     unavailable_tree_identity:
-      'Not placed on the dated tree, so no unsequenced history can be computed, not even an upper bound',
+      'Not placed on the dated tree, so no unsequenced history can be computed, not even an upper bound.',
+    no_ncbi_taxon:
+      'Withheld: no NCBI taxonomy record was found for this name. That usually means no sequence data, but a synonym may hide some.',
     unsafe_genomic_identity:
-      'Withheld: genome records could not be safely matched to this species, so it may already be sequenced',
+      'Withheld: genome records could not be safely matched to this species, so it may already be sequenced.',
     baseline_incomplete:
-      'Withheld: a sequenced relative could not be placed on the tree, so the true gap may be smaller',
-    not_loaded: 'No phylogenetic data loaded'
+      'Withheld: a sequenced relative could not be placed on the tree, so the true gap may be smaller.',
+    not_loaded: 'No phylogenetic data loaded.'
   };
   const boundNote = ' Shown as an upper bound that assumes this species has no DNA.';
 

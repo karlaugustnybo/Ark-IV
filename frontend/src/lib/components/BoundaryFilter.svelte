@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Globe2, Leaf, Locate, LocateFixed, MapPinned, ShieldCheck, Waves } from 'lucide-svelte';
+  import Globe2 from 'lucide-svelte/icons/globe-2';
+  import Leaf from 'lucide-svelte/icons/leaf';
+  import Locate from 'lucide-svelte/icons/locate';
+  import LocateFixed from 'lucide-svelte/icons/locate-fixed';
+  import MapPinned from 'lucide-svelte/icons/map-pinned';
+  import ShieldCheck from 'lucide-svelte/icons/shield-check';
+  import Waves from 'lucide-svelte/icons/waves';
   import {
     boundaryCollections,
     boundaryFilters,
@@ -11,7 +17,7 @@
     loadBoundaryFrameworks,
     toggleBoundary,
     type BoundaryFramework
-  } from '$lib/stores/boundaries';
+  } from '#lib/stores/boundaries.ts';
 
   export let condensed = false;
   export let showSummary = true;
@@ -35,18 +41,15 @@
     conservation_framework: Leaf
   };
 
-  function setOpen(nextOpen: boolean) {
-    open = nextOpen;
-  }
-
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && open) setOpen(false);
+    if (event.key === 'Escape') open = false;
   }
 
   $: framework = $boundaryFrameworks.find((item) => item.id === activeFramework);
-  $: filterableFrameworks = $boundaryFrameworks.filter((item) => item.filterable !== false);
-  $: ActiveFrameworkIcon =
-    frameworkIcons[activeFramework as keyof typeof frameworkIcons] ?? LocateFixed;
+  // Frameworks still waiting for a licensed source package stay out of the rail.
+  $: filterableFrameworks = $boundaryFrameworks.filter(
+    (item) => item.filterable !== false && item.status === 'ready'
+  );
   $: parentFramework = framework?.parent_framework
     ? $boundaryFrameworks.find((item) => item.id === framework?.parent_framework)
     : undefined;
@@ -89,12 +92,12 @@
       }
       return matchesParent && (!normalizedQuery || haystack.includes(normalizedQuery));
     })
-    .sort((left, right) => {
-      const selectedDifference =
+    // Selected boundaries first; the stable sort keeps catalogue order otherwise.
+    .sort(
+      (left, right) =>
         Number(selectedSet.has(right.properties.code)) -
-        Number(selectedSet.has(left.properties.code));
-      return selectedDifference;
-    });
+        Number(selectedSet.has(left.properties.code))
+    );
   $: nextResultContext = `${activeFramework}|${normalizedQuery}|${parentSelections.join(',')}|${collection?.features.length ?? 0}`;
   $: if (nextResultContext !== resultContext) {
     resultContext = nextResultContext;
@@ -152,14 +155,10 @@
   }
 
   onMount(() => {
-    void (async () => {
-      try {
-        await loadBoundaryFrameworks();
-        await loadBoundaryCollection(activeFramework);
-      } catch {
-        /* The inline error state is sufficient. */
-      }
-    })();
+    // The inline error state reports failures.
+    loadBoundaryFrameworks()
+      .then(() => loadBoundaryCollection(activeFramework))
+      .catch(() => undefined);
   });
 
   $: if (
@@ -178,7 +177,7 @@
     class:is-open={open}
     class:has-selection={totalSelected > 0}
     class="dropdown-toggle boundary-toggle"
-    on:click={() => setOpen(!open)}
+    on:click={() => (open = !open)}
     aria-expanded={open}
     aria-controls="boundary-filter-panel"
   >
@@ -226,7 +225,6 @@
           role="tab"
           aria-selected={activeFramework === item.id}
           class:active={activeFramework === item.id}
-          class:unavailable={item.status !== 'ready'}
           class="framework-tab"
           on:click={() => activate(item)}
         >
@@ -249,23 +247,7 @@
       {/each}
     </div>
 
-    {#if framework?.status === 'source-required'}
-      <div class="source-required">
-        <span class="source-icon" aria-hidden="true"
-          ><svelte:component this={ActiveFrameworkIcon} size={23} strokeWidth={1.55} /></span
-        >
-        <div>
-          <strong>{framework.name}</strong>
-          <p>{framework.description}</p>
-          <small
-            >{framework.import_hint ??
-              'The filtering pipeline is prepared; an approved source package must be configured before this layer can be enabled.'}</small
-          >{#if framework.source_url}<a href={framework.source_url} target="_blank" rel="noreferrer"
-              >Open official source ↗</a
-            >{/if}
-        </div>
-      </div>
-    {:else if framework}
+    {#if framework}
       <div class="framework-intro">
         <strong>{framework.name}</strong><span>{framework.description}</span>
       </div>
@@ -349,20 +331,17 @@
         </div>
         {#if $boundaryLoadError && !collection}
           <p class="error-message">{$boundaryLoadError}</p>
-        {:else if !collection || (loadingFramework === activeFramework && !collection)}
+        {:else if !collection}
           <p class="boundary-empty">Loading boundaries…</p>
         {:else}
           <div class="boundary-options" role="group" aria-label={framework.name}>
             {#each visibleOptions as feature (feature.properties.code)}
-              <label
-                class:selected={selected.includes(feature.properties.code)}
-                class="boundary-option"
-              >
+              {@const isSelected = selectedSet.has(feature.properties.code)}
+              <label class:selected={isSelected} class="boundary-option">
                 <input
                   type="checkbox"
-                  checked={selected.includes(feature.properties.code)}
-                  disabled={!selected.includes(feature.properties.code) &&
-                    selected.length >= MAX_SELECTIONS}
+                  checked={isSelected}
+                  disabled={!isSelected && selected.length >= MAX_SELECTIONS}
                   on:change={() => toggleBoundary(activeFramework, feature.properties.code)}
                 />
                 <span class="custom-check" aria-hidden="true"></span>
@@ -513,9 +492,6 @@
     color: var(--color-accent-brown);
     box-shadow: inset 0 -2px 0 var(--swatch, var(--color-primary-green));
   }
-  .framework-tab.unavailable {
-    color: var(--color-gray-500);
-  }
   .framework-tab small {
     display: block;
     color: var(--color-gray-500);
@@ -622,42 +598,6 @@
     border-radius: 50%;
     background: var(--color-primary-green);
     animation: catalogue-pulse 1s ease-in-out infinite alternate;
-  }
-  .source-required {
-    display: flex;
-    gap: 1rem;
-    min-height: 15rem;
-    align-items: center;
-    padding: 2rem 2.5rem;
-    background: linear-gradient(135deg, var(--color-cream), var(--color-primary-green-5));
-  }
-  .source-icon {
-    display: grid;
-    place-items: center;
-    flex: 0 0 3rem;
-    height: 3rem;
-    border: 1px solid var(--color-gray-300);
-    border-radius: 50%;
-    color: var(--color-gray-500);
-  }
-  .source-required strong {
-    color: var(--color-gray-800);
-  }
-  .source-required p {
-    margin: 0.35rem 0;
-    color: var(--color-gray-600);
-    font-size: 0.85rem;
-  }
-  .source-required small {
-    color: var(--color-gray-500);
-    font-size: 0.7rem;
-  }
-  .source-required a {
-    display: inline-block;
-    margin-top: 0.65rem;
-    color: var(--color-accent-brown);
-    font-size: 0.7rem;
-    font-weight: 650;
   }
   .boundary-search {
     display: flex;
@@ -805,17 +745,6 @@
   .boundary-summary.has-selection .summary-dot {
     background: var(--color-primary-green);
     box-shadow: 0 0 0 3px var(--color-primary-green-10);
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
   }
   @keyframes catalogue-pulse {
     to {

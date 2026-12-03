@@ -16,7 +16,7 @@ interpretability and a responsive map matter together.
 ## Architecture
 
 - `frontend/`: SvelteKit, TypeScript, Tailwind, MapLibre, deck.gl; Bun and Oxc tooling.
-- `backend/`: Litestar/Granian API and PostgreSQL serving.
+- `backend/`: Litestar/Granian API over an in-process DuckDB serving store.
 - `ark_pipeline/`: acquisition, taxonomy/crosswalks, H3 spatial coverage, aggregation,
   serving builders, tiles, progress/checkpointing, and provenance.
 - `config/`: source inventories and spatial/scientific profiles.

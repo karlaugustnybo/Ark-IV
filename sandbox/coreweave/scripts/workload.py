@@ -52,7 +52,7 @@ def main():
         path = Path("/sys/fs/cgroup") / name
         if path.exists():
             report[name] = path.read_text().strip()
-    profile = load_spatial_profile(root / "config/spatial_semantics_iucn_richness_v3.toml")
+    profile = load_spatial_profile(root / "config/profiles/richness-v3.toml")
     hole = box(12.45, 55.55, 12.50, 55.60)
     shapes = [
         box(12.4, 55.5, 12.7, 55.8),

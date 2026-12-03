@@ -62,7 +62,7 @@ def extend_iucn_links(
         }
         scopes = row.get("scopes")
         valid_assessment = str(row.get("assessment_sis_id")) == str(sis) and bool(
-            re.search(r"\bGlobal\b", scopes if isinstance(scopes, str) else "", re.I)
+            re.search(r"\bGlobal\b", scopes if isinstance(scopes, str) else "", re.IGNORECASE)
         )
         if (
             not valid_assessment

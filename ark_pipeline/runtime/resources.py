@@ -18,6 +18,16 @@ def positive_int(value: str | int) -> int:
     return number
 
 
+def byte_size(value: str) -> int:
+    """`4GB`, `512MB`, `1.5GiB` or a plain byte count; units are binary, as DuckDB's are."""
+    text = value.strip().upper().removesuffix("IB").removesuffix("B")
+    scale = {"K": 2**10, "M": 2**20, "G": 2**30, "T": 2**40}.get(text[-1:], 1)
+    number = float(text[:-1] if scale > 1 else text)
+    if number <= 0:
+        raise ValueError("a memory size must be positive")
+    return int(number * scale)
+
+
 def worker_count(value: str | int) -> str | int:
     return "auto" if value == "auto" else positive_int(value)
 

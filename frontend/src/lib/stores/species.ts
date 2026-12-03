@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { SpeciesSortKey } from '$lib/species-table';
+import type { SpeciesSortKey } from '#lib/species-table.ts';
 
 export const tableSearch = writable('');
 export const tableSort = writable<SpeciesSortKey>('priority');
@@ -9,7 +9,7 @@ export const tableRedlist = writable<string[]>([]);
 export const tableDna = writable<string[]>([]);
 export const tableSystems = writable<string[]>([]);
 
-export type SelectedSpecies = { gbif_accepted_id: string; species_name: string };
+export type SelectedSpecies = { ark_id: number; species_name: string };
 export type SpeciesHighlightState = {
   status: 'idle' | 'loading' | 'ready' | 'error';
   count: number;

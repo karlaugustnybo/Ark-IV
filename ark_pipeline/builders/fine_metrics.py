@@ -534,7 +534,7 @@ def completed_parts(output_dir: Path) -> dict[int, Path]:
             try:
                 row = connection.execute(
                     "SELECT sum(num_rows) FROM parquet_file_metadata(?)", [str(path)]
-                ).fetchone()
+                ).fetchall()[0]
                 columns = {
                     description[0]
                     for description in connection.execute(
@@ -759,7 +759,7 @@ def validate_aggregate_part(
             FROM read_parquet(?)
             """,
             [expected_base_cell, str(source)],
-        ).fetchone(),
+        ).fetchall()[0],
         phase="Checking source",
         progress=_scaled_progress(progress, start=0.94, end=0.97),
     )
@@ -792,7 +792,7 @@ def validate_aggregate_part(
             FROM read_parquet(?)
             """,
             [expected_base_cell, str(aggregate)],
-        ).fetchone(),
+        ).fetchall()[0],
         phase="Checking output",
         progress=_scaled_progress(progress, start=0.97, end=0.995),
     )
@@ -1409,7 +1409,7 @@ def write_preview_metadata(
                 f"max(cast(({expression}) AS DOUBLE) / "
                 f"nullif(cast(\"total_species__{suffix}\" AS DOUBLE), 0)) "
                 f"FROM read_parquet({paths})"
-            ).fetchone()
+            ).fetchall()[0]
             domain = metadata["score_domains"][suffix]
             domain["min"] = min(float(domain["min"]), float(minimum or 0))
             domain["max"] = max(float(domain["max"]), float(maximum or 0))

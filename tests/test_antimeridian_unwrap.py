@@ -81,7 +81,7 @@ class AntimeridianUnwrapTests(unittest.TestCase):
             unwrap_antimeridian(Polygon(shell, [hole]))
 
     def test_dateline_cell_coverage_preserves_the_hole(self):
-        profile = replace(load_spatial_profile(Path(__file__).resolve().parents[1] / "config/spatial_semantics_iucn_richness_v3.toml"),
+        profile = replace(load_spatial_profile(Path(__file__).resolve().parents[1] / "config/profiles/richness-v3.toml"),
                           resolution=4, decision_simplification_degrees=0)
         # Both sides are explicitly in the same continuous longitude frame.
         crossing = Polygon([(179, -3), (181, -3), (181, 3), (179, 3)],

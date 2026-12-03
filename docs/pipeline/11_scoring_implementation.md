@@ -25,31 +25,26 @@ normal invalidation; there is no synthetic migration of their receipts.
 
 ## Range/stewardship outputs
 
-```sh
-uv run python -m ark_pipeline.cli.spatial_analytics \
-  --h3-root /private/spatial/serving/current \
-  --output-root /private/analysis/spatial --profile SELECTED_PROFILE \
-  --coverage-status partial --scratch-dir /private/scratch/analysis
-```
-
-This verifies and pins the membership generation and publishes global distinct
-res7 counts and summed H3-cell areas per mapped species. Supply `--jurisdictions`
-with res7 `h3_index, framework, code` membership to produce stewardship fractions.
-Alternatively repeat `--boundary-catalogue admin0=/private/country-scope.geojson`
-and `--boundary-catalogue eez=/private/eez.geojson`. The producer streams unique
-mapped cells without expanding species lists and reuses the tile boundary and
-antimeridian/polar policy. Its input boundary hashes and generated memberships
-are included in the analytical receipt. Choose one input mode; duplicate
-framework names are rejected.
+Range analytics are two production graph stages. `zones` builds a zone matrix
+per boundary framework (`--admin0`, `--admin1`, `--municipality`, `--eez`,
+`--conservation-framework` on `ark build production`) with the tile boundary
+and antimeridian/polar policy. `spatial_analytics` computes, from `A` and the
+zone matrices, global distinct res7 counts and summed H3-cell areas per mapped
+species and the stewardship fractions, and publishes them under
+`GLOBAL_PREVIEW_ROOT/analysis/spatial/current` with `jurisdictions.parquet`.
+Its receipt pins the membership generation, profile, coverage status and the
+stage's input hashes. `builders/spatial_analytics.py` keeps the SQL
+implementation as the test reference; the matrix results equal it with a
+relative tolerance of 1e-12 on float sums.
 Fractions describe touched mapped cells, may overlap between jurisdictions and
 are not exact range/boundary intersection or occupancy estimates. Completeness
 is explicit; absence of a range row is not a measured zero distribution.
-Supply `--omissions` with the retained `missing_basin_relationships.parquet`
-audit to add per-species missing-basin counts/flags. A separate omitted-species
+The cover-rows stage's `missing_relationships.parquet` audit, when present,
+adds per-species missing-basin counts/flags. A separate omitted-species
 artifact also retains affected species with no mapped cells. Without that audit,
 the flags stay unknown. Jurisdiction inputs must contain nonnull res7 cells.
 
-An optional `--weights` Parquet (`iucn_sis_id, weight`) creates separate rarity
+An optional `--spatial-weights` Parquet (`iucn_sis_id, weight`) creates separate rarity
 artifacts. `sum(weight/N)` conserves one global weight budget per species.
 Its coarse result sums fine contributions. Continuous DNA-gap aggregation instead
 counts each distinct coarse species once. Both retain null/unscored coverage;
@@ -61,7 +56,7 @@ Supplying `--species` and `--species-systems` (the serving species exports) adds
 `rarity_sums_res7`/`res3`: per cell, system and threat/DNA bucket, the sums of
 `1/N` over point-only and other species. These are the sufficient statistics
 for a weight-editable range-rarity map; they are not yet served. Preparation
-passes the exports written by `just global-prepare` automatically.
+passes the graph's species exports automatically.
 
 ## Mammal enrichment
 
@@ -175,7 +170,7 @@ uv run --group edge python -m ark_pipeline.cli.serving_prepare \
   --root /private/registered-data --h3-root /private/spatial/serving/current \
   --crosswalk /private/crosswalk/current/iucn_goat_crosswalk.parquet \
   --preview-root /private/new-build \
-  --profile config/spatial_semantics_iucn_richness_v3_fast.toml \
+  --profile config/profiles/richness-v3-fast.toml \
   --dna-evidence --spatial-analytics --spatial-coverage-status partial \
   --phylogenetic --phylogenetic-links-dir /private/checked-tree-links \
   --phylogenetic-ott-index /private/checked-ott-index.parquet \
@@ -186,7 +181,7 @@ uv run --group edge python -m ark_pipeline.cli.serving_prepare \
 
 This prints the concrete plan without reading datasets or building anything.
 Removing `--dry-run` executes the existing metadata/base-output stages and the
-explicit optional stages; it still does not load PostgreSQL or activate serving.
+explicit optional stages; it still does not activate serving.
 Legacy pinned tree directories remain supported through `--phylogenetic-input-dir`.
 Identity witnesses do not depend on today's DNA rule, so a reviewed relative
 with only a Contig assembly can participate in an assembly scenario. Acquisition
@@ -219,6 +214,13 @@ Configure only the validated optional paths needed by a private serving profile:
 - `DNA_GENERATION_PATH`: optional tree-independent DNA `current` directory.
 - `SPATIAL_ANALYSIS_GENERATION_PATH`: optional spatial analytics `current`.
 - `MEMBERSHIP_GENERATION_PATH`: serving-list `current` with source-support outputs.
+- `GAP_METRICS_GENERATION_PATH`: the map's phylogenetic-gap layer
+  (`analysis/gap/current`, written by the production graph's `gap_metrics`
+  stage when it runs with `--priorities`). The backend adds its `gap.json`
+  summary to map metadata as `gap`, serves `/tiles/res3-gap-<sha16>.arrow`, and
+  appends `gap`/`gap_rr` to dynamic fine tiles. The map enables its default
+  "Phylogenetic gap" score only when the layer, the coarse Arrow snapshot and
+  dynamic resolution-7 tiles are all present.
 
 With a coverage-profile registry, set spatial analytical/support paths explicitly
 in each profile's serving configuration environment. They do not inherit a
@@ -244,12 +246,11 @@ The API resolves a complete generation per request. Optional endpoints are:
   trend, date, scope and available threat text plus source hash. Missing fields
   stay null; GoaT does not replace IUCN authority for these fields.
   Conflicting values for the same SIS/assessment pair stop metadata publication;
-  unrelated SIS/assessment rows cannot supply attributes. A legacy SQL schema
-  returns 503 for these details until the separate authorized schema/load step.
+  unrelated SIS/assessment rows cannot supply attributes. Serving exports
+  without these columns return 503 for these details until rebuilt.
 
-The PostgreSQL schema/loader explicitly carries assessment fields and optionally
-loads `species_phylogenetic.parquet` from the configured checked generation.
-Loading remains a separate operator action. These endpoints and generated
+The serving store explicitly carries assessment fields and optionally loads
+`species_phylogenetic.parquet` from the configured checked generation at startup. These endpoints and generated
 frontend client types add no UI controls, eager requests or base map fields.
 Provider publication restrictions apply to all of them.
 

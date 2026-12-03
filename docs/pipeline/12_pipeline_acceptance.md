@@ -295,7 +295,7 @@ The following is a **read-only command plan**. It does not authorize execution:
 PIPELINE_WORKERS=8 DUCKDB_MEMORY_LIMIT=8GB RES7_MEMORY_LIMIT=2GB \
 uv run --frozen --group edge python -m ark_pipeline.cli.serving_prepare \
   --root /probe/real-inputs \
-  --profile config/spatial_semantics_iucn_richness_v3_fast_partial_basins.toml \
+  --profile config/profiles/richness-v3-fast-partial-basins.toml \
   --crosswalk /probe/foundation-inputs/crosswalk/iucn_goat_crosswalk.parquet \
   --crosswalk-mode require-current --build-pairs \
   --preview-root /probe/full-candidate \
@@ -313,6 +313,12 @@ uv run --frozen --group edge python -m ark_pipeline.cli.serving_prepare \
   --phylogenetic-baseline-review /probe/tuning/baseline-review-current/output/report.json \
   --phylogenetic-aggregates --tiles --dry-run
 ```
+
+This records the 25 October candidate as reviewed. The stage graph has since
+removed `--build-pairs`, `--spatial-analytics`, `--spatial-omissions` and
+`--spatial-boundary-catalogue`: covers, range analytics and the missing-basin
+audit always run inside `ark build production`, which takes its boundary
+catalogues as `--admin0`, `--admin1`, `--eez` and `--conservation-framework`.
 
 Verify the profile-derived omission path against the printed spatial root before
 executing. The scoped stewardship outputs use country-scope and EEZ frameworks;

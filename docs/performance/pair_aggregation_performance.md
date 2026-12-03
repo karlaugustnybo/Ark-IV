@@ -4,9 +4,10 @@ Historical harnesses and raw reports below are retained in the Git-ignored
 `archive/` only. They are not required for the supported build or test suite.
 Use `just data-benchmark` for current end-to-end measurements.
 
-Use `just data-aggregate` after pair generation. It also runs automatically
-through `just spatial`, `just data-build`, `just data-update` and
-`just data-prepare`. No crosswalk is required for aggregation alone.
+**Retired.** The stage graph replaced pair generation and aggregation with
+per-concept covers and matrix assembly; see
+[redesign progress](../pipeline/redesign_progress.md). This report is kept
+for its measurements; the commands it names no longer exist.
 
 ## What the pair-generation profiles taught us
 

@@ -367,7 +367,7 @@ def prepared_fixture(root: Path):
         connection.execute("CREATE TABLE SpecInfo AS SELECT * FROM read_parquet(?)", [str(species)])
         connection.execute("CREATE TABLE SpecSystems AS SELECT * FROM read_parquet(?)", [str(systems)])
         connection.execute("""CREATE TABLE H3Res3Species AS SELECT lower(to_hex(h3_cell)) AS h3_index,
-            list_transform(species_ids, value -> cast(value AS VARCHAR)) AS gbif_ids FROM read_parquet(?)""",
+            list_transform(species_ids, lambda value: cast(value AS VARCHAR)) AS gbif_ids FROM read_parquet(?)""",
             [str(coarse_source)])
         prepare_species(connection, species, systems)
         for cell in cells:
@@ -520,7 +520,7 @@ class TilePublicationTests(unittest.TestCase):
                     projection = ', '.join(f'"{column}"' for column in METRIC_COLUMNS)
                     metric_path = record_args.parts_dir / f'base_{h3.get_base_cell_number(cell)}.parquet'
                     expected = connection.execute(f'SELECT {projection} FROM read_parquet(?) WHERE h3_index=?',
-                                                  [str(metric_path), cell]).fetchone()
+                                                  [str(metric_path), cell]).fetchall()[0]
                 self.assertEqual(tuple(found[0]['properties'].get(key, 0) for key in PROPERTY_KEYS), expected)
                 self.assertTrue(all(key not in found[0]['properties'] for key, value
                                     in zip(PROPERTY_KEYS, expected, strict=True) if value == 0))

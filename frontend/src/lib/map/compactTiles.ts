@@ -1,4 +1,4 @@
-export const compactMetricNames = [
+const compactMetricNames = [
   'total',
   'cr',
   'en',
@@ -12,7 +12,11 @@ export const compactMetricNames = [
   'gdd',
   ...(['cr', 'en', 'vu', 'nt', 'dd', 'lc'] as const).flatMap((threat) =>
     (['gdd', 'fam', 'gen', 'sp', 'samp'] as const).map((dna) => `${threat}_${dna}`)
-  )
+  ),
+  // Phylogenetic gap and its range-rarity form, present when the server has a
+  // gap layer. Null (a cell outside the layer) reads as 0.
+  'gap',
+  'gap_rr'
 ] as const;
 
 export type CompactMetricName = (typeof compactMetricNames)[number];

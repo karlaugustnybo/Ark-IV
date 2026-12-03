@@ -1,4 +1,4 @@
-"""Benchmark the real species-search handler against configured PostgreSQL data."""
+"""Benchmark the real species-search handlers against the configured serving generation."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ import json
 import statistics
 import time
 
-import asyncpg
 from litestar.datastructures import State
 
 from backend.app import species_page, species_suggestions
 from backend.config import get_settings
+from backend.store import open_store
 
 DEFAULT_QUERIES = (
     "Panthera leo",
@@ -25,8 +25,8 @@ DEFAULT_QUERIES = (
 
 
 async def benchmark(runs: int, warmup: int, queries: tuple[str, ...]) -> dict[str, object]:
-    pool = await asyncpg.create_pool(get_settings().database_url, min_size=1, max_size=1)
-    state = State({"db_pool": pool})
+    store = await asyncio.to_thread(open_store, get_settings())
+    state = State({"coverage_stores": {"resident": store}})
 
     async def table_search(query: str) -> None:
         await species_page.fn(
@@ -58,7 +58,7 @@ async def benchmark(runs: int, warmup: int, queries: tuple[str, ...]) -> dict[st
         )
 
     try:
-        species_count = await pool.fetchval("SELECT COUNT(*) FROM species")
+        species_count = store.n
         async def measure(search) -> dict[str, object]:
             for query in queries:
                 for _ in range(warmup):
@@ -99,7 +99,7 @@ async def benchmark(runs: int, warmup: int, queries: tuple[str, ...]) -> dict[st
             "map_suggestions": await measure(map_search),
         }
     finally:
-        await pool.close()
+        store.close()
 
 
 def main() -> None:

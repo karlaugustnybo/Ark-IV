@@ -95,8 +95,8 @@ Several major camera bugs were removed:
 The current configuration:
 
 - Begins forecasting res7 at zoom 7.5.
-- Forecasts the smaller zoom-11 viewport.
-- Displays res7 above zoom 10.
+- Forecasts the zoom-10 viewport the camera occupies at the switch.
+- Displays res7 above zoom 10, and only while its rendered tiles cover the live viewport; otherwise the complete res3 layer is shown.
 - Uses web-tile zoom 10 for delivery.
 - Keeps res7 web-tile partitioning stable during further map zooming.
 - Renders two z10 guard tiles beyond the complete viewport.
@@ -327,7 +327,7 @@ Those tests did not prove continuous 60 FPS or zero exposed pixels during a fast
 | Res3 | Entire world preloaded as Arrow and retained; one exact res3 layer is used throughout coarse navigation |
 | Res7 format | Compact H3 arrays from global aggregate Parquet |
 | Res7 handoff | Later, smaller, and no longer blocks zoom |
-| Res7 panning | Visible-first commit followed by a complete rendered two-tile guard; no uncovered samples in the current prescribed tests |
+| Res7 panning | Visible-first commit followed by a complete rendered two-tile guard; when the camera outruns it, res3 is shown instead of holes |
 | Basemap | CARTO through MapLibre with static country fallback and `{ratio}` Retina tiles |
 | 3D | Res3 and res7 cells remain exact and extruded; the reverted overview no longer changes geometry during zoom |
 | Retina | Both canvases and CARTO tiles use a stable 2x policy; dynamic backing-store resizing was reverted after it stalled interaction |
@@ -653,6 +653,70 @@ from 4,106.3 to 177.4, and adding Copenhagen narrows it to 118.7. The release
 validation finishes with 44 Python tests, 24 frontend tests, zero Svelte errors
 or warnings, Ruff clean, a successful production build, and a map-route size of
 approximately 559.99 KB gzip.
+
+### 2026-11-12 — res7 above zoom 10 and coverage-gated display
+
+The switch moved back to zoom 10 (res7 strictly above it). Preloading starts at
+zoom 7.5 and forecasts the zoom-10 viewport. Within that band, readiness now
+means the forecast viewport is rendered, which fixed a guard timeout in the
+zoom-10 trace.
+
+A multi-region zoom-reversal trace (zoom targets 14, 2, 13, 4, 15, 3 over
+Copenhagen, the Amazon, Sydney, Svalbard and the antimeridian; pitch 25) found
+uncovered frames: 5 over 5 full-renderer runs and 10 over 5 empty-renderer
+runs. A per-frame probe showed all of them during fast zoom-outs at zoom
+10.0–10.5. Res7 was still displayed with the 2–7 tiles committed at zoom
+13–15 while the wider viewport loaded, because `syncDisplayedResolution` kept
+res7 whenever a fine generation existed.
+
+Fix: res7 is displayed only while its rendered tiles cover the live viewport;
+otherwise the resident global res3 snapshot (no zoom cap) is shown. Ordinary
+pans are unaffected because the two-tile guard keeps them covered. Since the
+fallback is always res3, `uncoveredFrameCount` now stays at zero by
+construction whenever res3 is available; res3 flashes in a run that starts at
+res7 are still counted.
+
+Isolated Chrome for Testing over CDP, a fresh profile per batch, 45 s cooldown,
+nothing else using the CPU:
+
+| Batch | Runs | Refresh | P99 per run | Worst frame | Uncovered | Flashes | Res3 fallback frames |
+|---|---:|---:|---|---:|---:|---:|---:|
+| zoom-10 pan, full | 3 | 59.5 Hz | 18.6, 18.3, 18.6 ms | 18.7 ms | 0 | 0 | 0 |
+| res7 zoom reversal, full | 3 | 59.9 Hz | 18.5, 18.6, 18.5 ms | 18.7 ms | 0 | 0 | 6 |
+| multi-region, full | 5 | 60.2 Hz | 18.3–18.6 ms | 18.6 ms | 0 | 0 | 77 |
+| multi-region, empty | 5 | 59.9 Hz | 18.4–18.7 ms | 18.7 ms | 0 | 0 | 73 |
+
+Most fallback frames are fast zoom-ins past zoom 10, where res3 was already
+held until res7 coverage was ready; the rest are the zoom-outs that previously
+exposed holes. An earlier 300.9 ms frame (a 246 ms long task) in the first
+zoom-reversal run did not reproduce in isolation. That run had overlapped a
+Python test run.
+
+A literal P99 below 17 ms is not reachable in this browser. Same-session
+empty-renderer controls without cells or basemap record 18.4–18.7 ms P99 from
+rAF timestamp jitter around the 16.7 ms cadence, and the full map matches
+them within 0.2 ms. No batch had a long frame or long task. Frontend
+validation: 66 tests, `svelte-check`, oxlint and the format check pass.
+
+### 2026-11-13 — same traces on the first redesign production bundle
+
+These are the same four batches and the same isolated setup, but the bundle
+is the 13 November global production build. Its rebuilt phylogenetic
+generation is accepted, so phylogenetic scores are on. The frontend code is
+unchanged.
+
+| Batch | Runs | Refresh | P99 per run | Worst frame | Uncovered | Flashes | Res3 fallback frames |
+|---|---:|---:|---|---:|---:|---:|---:|
+| zoom-10 pan, full | 3 | 59.9 Hz | 17.6, 17.7, 17.7 ms | 17.7 ms | 0 | 0 | 0 |
+| res7 zoom reversal, full | 3 | 59.9 Hz | 17.7, 17.7, 17.8 ms | 17.8 ms | 0 | 0 | 0 |
+| multi-region, full | 5 | 59.9 Hz | 17.6–17.7 ms | 17.8 ms | 0 | 0 | 0 |
+| multi-region, empty | 5 | 59.9 Hz | 17.7 ms | 17.8 ms | 0 | 0 | 0 |
+
+The full map matches the empty-renderer control within 0.1 ms. Rendering
+added nothing measurable above rAF jitter, which was lower in this session
+than on 12 November. No frame was uncovered, and no batch fell back to res3.
+Res7 coverage was ready before it was needed. The cause of that was not
+isolated.
 
 ## Main conclusion
 

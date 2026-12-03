@@ -218,7 +218,7 @@ def run(output: Path) -> dict:
         'species': len(species), 'tree_tips': len(tree.tip_labels), 'evidence_records': len(evidence),
         'fine_cells': len(oracle), 'memberships': len(masks), 'mapped_species': len(mapped_ids),
         'unmapped_assessed_species': len(species) - len(mapped_ids), 'source_masks': dict(Counter(masks.values())),
-        'scenarios': list(scores) + ['range-rarity', *[route + '-only' for route in routes]],
+        'scenarios': [*list(scores), 'range-rarity', *[route + '-only' for route in routes]],
         'checks': ['production three-route OR/deduplication', 'independent distinct-cell score oracle',
                    'distinct coarse oracle', 'global range-rarity weight conservation',
                    'rule and weight comparisons', 'source-route subsets', 'status/ecosystem cohorts'],

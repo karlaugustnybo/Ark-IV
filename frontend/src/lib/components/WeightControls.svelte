@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { weights, type WeightKey } from '$lib/stores/weights';
+  import { weights, type WeightKey } from '#lib/stores/weights.ts';
 
   export let title: string;
   export let controls: Array<{ key: WeightKey; label: string; step?: number }>;

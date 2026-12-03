@@ -6,21 +6,21 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import duckdb
 import pyarrow.parquet as pq
-from asyncpg import UndefinedColumnError
 from litestar import Litestar
 from litestar.testing import TestClient
 
 from ark_pipeline.builders.coarse_cache import export_parquet
 from ark_pipeline.builders.species_metadata import build_global_species
+from ark_pipeline.concepts import read_registry
 from ark_pipeline.runtime.provenance import sha256
 from backend.analysis import assessment_details
-from backend.load_postgres import rows as export_rows
+from backend.store import ServingStore
 from tests import test_refresh_crosswalk
+from tests.serving_fixture import open_fixture, write_concepts
 
 
 class AssessmentAttributesTests(unittest.TestCase):
@@ -62,21 +62,25 @@ class AssessmentAttributesTests(unittest.TestCase):
             self.assertEqual(target['iucn_assessment_date'], '2026-01-01')
             self.assertEqual(target['iucn_attributes_source_sha256'], sha256(source))
             self.assertIsNone(next(r for r in exported if r['iucn_sis_id'] == '102')['iucn_population_trend'])
-            columns = ['iucn_sis_id', 'iucn_assessment_id', 'iucn_population_trend', 'iucn_assessment_date',
-                'iucn_assessment_scope', 'iucn_threat_classifications', 'iucn_attributes_source_sha256']
-            projected = list(export_rows(root / 'exports/species.parquet', columns))
-            self.assertIn(tuple(target[k] for k in columns), projected)
-            pool = SimpleNamespace(fetchrow=AsyncMock(return_value={k: target[k] for k in columns}))
-            with patch('backend.analysis.get_pool', return_value=pool), TestClient(
-                Litestar([assessment_details]), raise_server_exceptions=False
-            ) as client:
-                response = client.get('/api/species/101/assessment')
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(response.json()['iucn_population_trend'], 'Increasing')
-                pool.fetchrow.return_value = None
-                self.assertEqual(client.get('/api/species/999/assessment').status_code, 404)
-                pool.fetchrow.side_effect = UndefinedColumnError('legacy schema')
-                self.assertEqual(client.get('/api/species/101/assessment').status_code, 503)
+            # The serving store loads these exports as the API does.
+            concepts = write_concepts(root, [row['iucn_sis_id'] for row in exported])
+            ark_id = read_registry(concepts).current()[101]
+            store = ServingStore(root / 'exports', concepts=concepts, threads=1, memory_limit='256MB')
+            legacy = open_fixture(root / 'legacy', assessment=False)
+            try:
+                with patch('backend.analysis.get_store', return_value=store), TestClient(
+                    Litestar([assessment_details]), raise_server_exceptions=False
+                ) as client:
+                    response = client.get(f"/api/species/{ark_id}/assessment")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json(), {k: target[k] for k in response.json()})
+                    self.assertEqual(response.json()['iucn_population_trend'], 'Increasing')
+                    self.assertEqual(client.get('/api/species/999999/assessment').status_code, 404)
+                    with patch('backend.analysis.get_store', return_value=legacy):
+                        self.assertEqual(client.get('/api/species/1/assessment').status_code, 503)
+            finally:
+                store.close()
+                legacy.close()
             previous = (root / 'species/species.parquet').read_bytes()
             with source.open('a') as handle:
                 csv.DictWriter(handle, fieldnames=fields).writerow({**records[0], 'populationTrend': 'conflicting value'})

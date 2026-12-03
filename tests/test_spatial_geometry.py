@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class SpatialGeometryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.profile = load_spatial_profile(ROOT / "config/spatial_semantics_any_touch_v2.toml")
+        cls.profile = load_spatial_profile(ROOT / "config/profiles/any-touch-v2.toml")
 
     def test_polar_geometry_agrees_across_scalar_batch_coverage_and_geojson(self):
         for resolution in (3, 7):
@@ -107,7 +107,7 @@ class SpatialGeometryTests(unittest.TestCase):
     def test_accepted_seven_degree_grid_preserves_both_sides_of_date_line(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "seven.toml"
-            path.write_text((ROOT / "config/spatial_semantics_any_touch_v2.toml").read_text().replace(
+            path.write_text((ROOT / "config/profiles/any-touch-v2.toml").read_text().replace(
                 "candidate_tile_degrees = 10.0", "candidate_tile_degrees = 7.0"))
             seven = load_spatial_profile(path)
         for resolution, source in ((7, Polygon([(179.99, -0.01), (-179.99, -0.01),

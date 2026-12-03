@@ -1,7 +1,7 @@
 <script lang="ts">
-  import GrowthIcon from '$lib/components/GrowthIcon.svelte';
-  import { withCoverageProfile } from '$lib/map/coverageProfile';
-  import { growthStageHelp, relativeDay, researchEntries } from '$lib/research';
+  import GrowthIcon from '#lib/components/GrowthIcon.svelte';
+  import { withCoverageProfile } from '#lib/map/coverageProfile.ts';
+  import { growthStageHelp, relativeDay, researchEntries } from '#lib/research.ts';
 </script>
 
 <svelte:head>
@@ -18,7 +18,7 @@
     <p class="subtitle">Studies behind Ark-IV’s scores, and what each one changed.</p>
   </header>
 
-  <ul class="grid">
+  <ul class="studies">
     {#each researchEntries as entry (entry.slug)}
       <li>
         <a class="card" href={withCoverageProfile(`/research/${entry.slug}`)}>
@@ -70,14 +70,14 @@
     font-weight: 100;
     line-height: var(--leading-base);
   }
-  .grid {
+  .studies {
     margin: var(--space-m) 0;
     padding: 0;
     list-style: none;
     column-count: 3;
     column-gap: 0.5rem;
   }
-  .grid li {
+  .studies li {
     break-inside: avoid;
     margin-bottom: 0.5rem;
   }
@@ -90,8 +90,11 @@
     background: var(--color-light-cream);
     box-shadow: var(--box-shadow-sm);
     color: var(--color-gray-800);
+    text-align: left;
     text-decoration: none;
-    transition: all 0.3s ease-in-out;
+    transition:
+      box-shadow 0.3s ease-in-out,
+      transform 0.3s ease-in-out;
   }
   .card h2 {
     margin: var(--space-2xs) 0;
@@ -135,7 +138,7 @@
     }
   }
   @media (max-width: 1100px) {
-    .grid {
+    .studies {
       column-count: 2;
     }
   }
@@ -149,7 +152,7 @@
     }
   }
   @media (max-width: 700px) {
-    .grid {
+    .studies {
       column-count: 1;
     }
   }

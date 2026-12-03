@@ -31,7 +31,7 @@ const entries: ResearchEntry[] = [
       'Scoring every coarse cell under 288 alternative choices, and what missing DNA evidence and shared branches do to where priority falls.',
     growthStage: 'seedling',
     planted: '2026-10-26',
-    tended: '2026-10-28',
+    tended: '2026-12-01',
     topics: ['Scoring', 'Phylogeny', 'Sensitivity']
   }
 ];

@@ -39,7 +39,7 @@ from ark_pipeline.builders.fine_metrics import (
 from ark_pipeline.builders.source_database import build_h3_table, validate_crosswalk
 from ark_pipeline.builders.species_metadata import build_global_species
 from ark_pipeline.spatial.boundaries import JurisdictionIndex, load_jurisdiction_index
-from backend.res7_tiles import aggregate_coverage, available_base_cells, base_cell, render_tile
+from backend.res7_tiles import aggregate_coverage, base_cell, render_tile
 
 
 class GlobalH3InputTests(unittest.TestCase):
@@ -95,7 +95,7 @@ class GlobalH3InputTests(unittest.TestCase):
         )
         row = self.connection.execute(
             "SELECT h3_index, gbif_ids FROM H3Res3Species"
-        ).fetchone()
+        ).fetchall()[0]
 
         self.assertEqual(row, (self.h3_index, ["gbif-1", "gbif-2"]))
         self.assertEqual(report["source_relationships"], 2)
@@ -140,7 +140,7 @@ class GlobalH3InputTests(unittest.TestCase):
         self.assertEqual(
             self.connection.execute(
                 "SELECT gbif_ids FROM H3Res3Species"
-            ).fetchone()[0],
+            ).fetchall()[0][0],
             ["101", "102"],
         )
 
@@ -240,7 +240,7 @@ class GlobalSpeciesDimensionTests(unittest.TestCase):
                 "SELECT redlist_category FROM read_parquet(?) "
                 "WHERE gbif_accepted_id = '102'",
                 [str(output / "species.parquet")],
-            ).fetchone()[0]
+            ).fetchall()[0][0]
             check.close()
             self.assertEqual(
                 rows[-1],
@@ -252,6 +252,25 @@ class GlobalSpeciesDimensionTests(unittest.TestCase):
                 systems, [("Freshwater",), ("Marine",), ("Terrestrial",)]
             )
             self.assertEqual(legacy_category, "Least Concern")
+            check = duckdb.connect()
+            states = check.execute(
+                "SELECT gbif_accepted_id, has_dna_species_level_state, has_dna_species_level_reason, "
+                "genus_has_dna_state, family_has_dna_state, family_has_dna_reason, "
+                "has_ebp_criteria_evidence_state FROM read_parquet(?) ORDER BY gbif_accepted_id",
+                [str(output / "species.parquet")],
+            ).fetchall()
+            check.close()
+            # 101 qualifies, so it represents its own genus although genus "GENUS"
+            # is not a verified GoaT genus. 102 has no GoaT candidate, so its
+            # absence is unknown, as is its genus; its family is verified and
+            # covered. 999 has no identity at all.
+            self.assertEqual(states, [
+                ("101", "true", None, "true", "true", None, "true"),
+                ("102", "unknown", "no_source_record", "unknown", "true", None, "unknown"),
+                ("999", "unknown", "unresolved_identity", "unknown", "unknown", "unresolved_identity", "unknown"),
+            ])
+            self.assertEqual(report["evidence_states"]["has_dna_species_level"],
+                             {"true": {"": 1}, "unknown": {"no_source_record": 1, "unresolved_identity": 1}})
             import zipfile
 
             from ark_pipeline.runtime.provenance import sha256
@@ -267,7 +286,7 @@ class GlobalSpeciesDimensionTests(unittest.TestCase):
                 goat_species_path=goat, h3_paths=[h3_path], output_dir=output,
                 spatial_source_root=root)
             with duckdb.connect() as con:
-                row = con.execute("SELECT species_name, metadata_status, spatial_redlist_category, redlist_category, has_dna_species_level FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output/'species.parquet')]).fetchone()
+                row = con.execute("SELECT species_name, metadata_status, spatial_redlist_category, redlist_category, has_dna_species_level FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output/'species.parquet')]).fetchall()[0]
                 self.assertEqual(row, ('Recovered species', 'spatial_only', 'EN', 'Not Assessed', False))
                 self.assertEqual(con.execute("SELECT system FROM read_parquet(?) WHERE gbif_accepted_id='999'", [str(output/'species_systems.parquet')]).fetchall(), [('Terrestrial',)])
             self.assertEqual(recovered['spatial_metadata_recovered'], 1)
@@ -647,12 +666,12 @@ class ServingBuildTests(unittest.TestCase):
                 "SELECT iucn_sis_id, iucn_assessment_id, gbif_taxon_id, "
                 "goat_taxon_id, goat_data_deficient FROM read_parquet(?)",
                 [str(output / "species.parquet")],
-            ).fetchone()
+            ).fetchall()[0]
             coverage = self.connection.execute(
                 "SELECT gbif_accepted_id, resolution, len(h3_indexes) "
                 "FROM read_parquet(?)",
                 [str(output / "species_cells_res3.parquet")],
-            ).fetchone()
+            ).fetchall()[0]
 
         self.assertEqual(
             species,
@@ -896,7 +915,7 @@ class Resolution7PreviewTests(unittest.TestCase):
                 f'"total_species__terrestrial", "total_species__marine", '
                 f'{score_sql} AS score FROM read_parquet(?)',
                 [str(target)],
-            ).fetchone()
+            ).fetchall()[0]
             connection.close()
 
             self.assertEqual(report["rows"], 1)
@@ -936,7 +955,7 @@ class Resolution7PreviewTests(unittest.TestCase):
                 counts = check.execute(
                     'SELECT "total_species__all", "priority_en_sp_count__all" FROM read_parquet(?)',
                     [str(target)],
-                ).fetchone()
+                ).fetchall()[0]
             self.assertEqual(counts, (1, 0))  # Membership stays fixed; DNA priority changes.
 
     def test_partition_validation_rejects_dropped_species_atomically(self) -> None:
@@ -1101,7 +1120,7 @@ class Resolution7PreviewTests(unittest.TestCase):
             )
             connection.close()
 
-            self.assertEqual(available_base_cells(root), [2])
+            self.assertEqual(list(aggregate_coverage(root)[0]), [2])
 
     def test_coverage_version_changes_when_a_partition_is_replaced(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

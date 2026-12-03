@@ -22,7 +22,6 @@ import psutil
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "sandbox/coreweave/scripts"
 sys.path.insert(0, str(SCRIPTS))
-import analyze_profile
 import cloud_census
 import cloud_storage as storage
 import cost_model
@@ -31,7 +30,6 @@ import full_run
 import launch
 import payload
 import preflight_checks
-import profile_benchmark_job as profiler
 import restore_serving
 
 
@@ -501,26 +499,26 @@ class PipelineContracts(unittest.TestCase):
             root = Path(temp)
             with patch.object(job, "ROOT", root / "inputs"), patch.object(job, "OUT", root / "out"):
                 config, stages, environment, _ = job.full_plan(
-                    ROOT / "config/spatial_semantics_iucn_richness_v3_fast.toml",
+                    ROOT / "config/profiles/richness-v3-fast.toml",
                     resource_options={"workers": 16, "metric_workers": 8,
                                       "duckdb_threads": 12, "metric_threads": 1},
                     memory_limit="4GB", iucn_details_dir=root / 'retained-cache',
                     iucn_metadata_mode='cache-only')
-            lists = next(s['command'] for s in stages if s['name'] == 'lists')
-            metrics = next(s['command'] for s in stages if s['name'] == 'fine_metrics')
-            self.assertEqual(lists[lists.index('--threads')+1], '12')
-            self.assertEqual(lists[lists.index('--memory-limit')+1], '4GB')
-            self.assertEqual(metrics[metrics.index('--memory-limit')+1], '4GB')
+            build = next(s['command'] for s in stages if s['name'] == 'build')
+            for flag, value in (('--duckdb-threads', '12'), ('--metric-workers', '8'), ('--memory-limit', '4GB'),
+                                ('--iucn-metadata-mode', 'cache-only'), ('--store', str(root / 'out/store'))):
+                self.assertEqual(build[build.index(flag) + 1], value)
             self.assertEqual(environment['SPATIAL_WORKERS'], '16')
             self.assertEqual(environment['RES7_WORKERS'], '8')
             self.assertEqual(environment['RES7_THREADS'], '1')
             self.assertEqual(environment['TIPPECANOE_MAX_THREADS'], '16')
+            self.assertEqual(environment['GLOBAL_IUCN_DETAILS_DIR'], str(root / 'retained-cache'))
             self.assertEqual(config['resources']['duckdb_threads'], 12)
-            metadata = next(s['command'] for s in stages if s['name'] == 'metadata')
-            self.assertEqual(metadata[metadata.index('--iucn-metadata-mode')+1], 'cache-only')
-            self.assertEqual(metadata[metadata.index('--iucn-details-dir')+1], str(root / 'retained-cache'))
+            self.assertEqual(config['iucn_reconciliation'], 'cache-only')
+            with self.assertRaisesRegex(ValueError, "Unknown"):
+                job.full_plan(resource_options={"threads": 1})
 
-    def test_actual_main_full_plan_and_optional_reconciliation_contract(self):
+    def test_actual_main_full_plan(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             boundaries = {
@@ -529,44 +527,18 @@ class PipelineContracts(unittest.TestCase):
             }
             with patch.object(job, "ROOT", root / "inputs"), patch.object(job, "OUT", root / "out"):
                 config, stages, env, _ = job.full_plan(
-                    ROOT / "config/spatial_semantics_iucn_richness_v3.toml", boundaries=boundaries
+                    ROOT / "config/profiles/richness-v3.toml", boundaries=boundaries
                 )
-            names = [s["name"] for s in stages]
-            self.assertNotIn("sample_setup", names)
-            self.assertNotIn("source_scan", names)
-            self.assertEqual(names[0], "crosswalk")
-            pair = next(s["command"] for s in stages if s["name"] == "pairs")
-            self.assertIn("ark_pipeline.cli.spatial_pairs", pair)
+            self.assertEqual([s["name"] for s in stages], ["crosswalk", "build"])
+            crosswalk, build = (s["command"] for s in stages)
+            self.assertEqual(crosswalk[crosswalk.index("--output-root") + 1], str(root / "out/crosswalk"))
+            self.assertEqual(build[build.index("--crosswalk") + 1],
+                             str(root / "out/crosswalk/current/iucn_goat_crosswalk.parquet"))
+            self.assertEqual(build[build.index("--conservation-framework") + 1], boundaries["conservation_framework"])
+            self.assertIn("--tiles", build)
             self.assertEqual(config["boundaries"], boundaries)
+            self.assertEqual(config["iucn_reconciliation"], "automatic")
             self.assertEqual(env["GLOBAL_DATA_ROOT"], str(root / "inputs"))
-            relations = root / "relations/archives/synthetic"
-            relations.mkdir(parents=True)
-            (relations / "basin_species.parquet").write_bytes(b"synthetic-not-parquet")
-
-            def audit(*args):
-                return {
-                    "missing_ids": [7],
-                    "missing_distinct_relationships": 2,
-                    "unique_missing_ids": 1,
-                }
-
-            def writer(paths, missing, destination, **kwargs):
-                self.assertEqual(missing, {7})
-                self.assertEqual(len(paths), 1)
-                return {"omitted_distinct_relationships": 2}
-
-            result = preflight_checks.reconcile_basins(
-                root, root / "relations", root / "audit", audit=audit, write_missing=writer
-            )
-            self.assertEqual(result["coverage_status"], "partial-missing-basin-geometries")
-            with self.assertRaisesRegex(ValueError, "reconcile"):
-                preflight_checks.reconcile_basins(
-                    root,
-                    root / "relations",
-                    root / "bad-audit",
-                    audit=audit,
-                    write_missing=lambda *args, **kwargs: {"omitted_distinct_relationships": 1},
-                )
 
     def test_census_identity_and_cost_math(self):
         full = {
@@ -590,7 +562,7 @@ class PipelineContracts(unittest.TestCase):
     def test_census_cli_binds_semantics_and_archive_observations(self):
         import copy
 
-        profile = ROOT / "config/spatial_semantics_iucn_richness_v3.toml"
+        profile = ROOT / "config/profiles/richness-v3.toml"
         policy = cloud_census.row_policy(cloud_census.load_spatial_profile(profile))
         bands = list(cloud_census.SIZE_BREAKS)
         cases = [
@@ -718,41 +690,6 @@ class PipelineContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 restore_serving.restore(root)
 
-    def test_profiler_failure_restores_hook_and_stops_sampler(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            record(root / "sample.parquet")
-            record(root / "profile.toml")
-            write_json(root / "boundaries.json", {})
-            original = profiler.bp.run_stage
-            with (
-                patch.object(profiler.bp, "run", side_effect=RuntimeError("synthetic failure")),
-                contextlib.redirect_stdout(io.StringIO()),
-            ):
-                with self.assertRaises(RuntimeError):
-                    profiler.main(
-                        [
-                            "--root",
-                            str(root / "inputs"),
-                            "--output",
-                            str(root / "out"),
-                            "--report",
-                            str(root / "report"),
-                            "--sample",
-                            str(root / "sample.parquet"),
-                            "--profile",
-                            str(root / "profile.toml"),
-                            "--boundaries",
-                            str(root / "boundaries.json"),
-                        ]
-                    )
-            self.assertIs(profiler.bp.run_stage, original)
-            self.assertEqual(
-                json.loads((root / "report/profile-report.json").read_text())["status"], "failed"
-            )
-            summary, _ = analyze_profile.analyze(root / "report")
-            self.assertEqual(summary["stages"], [])
-
     def test_coarse_replay_real_export_hashes_and_read_only_source(self):
         import duckdb
 
@@ -808,19 +745,18 @@ class PipelineContracts(unittest.TestCase):
 
 
 class CompletionContracts(unittest.TestCase):
-    def test_selected_profile_and_available_metadata_mode_are_preserved(self):
-        profile = ROOT / "config/spatial_semantics_iucn_richness_v3.toml"
-        metadata = {
-            "name": "metadata",
-            "command": ["python", "--iucn-metadata-mode", "cache-only", "--profile", str(profile)],
-        }
-        with patch.object(job.bp, "plan", return_value=({}, [metadata], {})):
-            config, stages, environment, _ = job.full_plan(profile)
-        command = stages[0]["command"]
-        self.assertEqual(command[command.index("--iucn-metadata-mode") + 1], "auto")
-        self.assertEqual(command[command.index("--profile") + 1], str(profile))
+    def test_planned_build_parses_under_the_production_parser(self):
+        from ark_pipeline.graph import production
+
+        profile = ROOT / "config/profiles/richness-v3.toml"
+        _, stages, environment, _ = job.full_plan(profile, resource_options={"workers": 2},
+                                                  iucn_metadata_mode="off")
+        build = stages[1]["command"]
+        arguments = production.parser().parse_args(build[build.index("production") + 1:])
+        self.assertEqual(arguments.profile, profile)
+        self.assertEqual(arguments.iucn_metadata_mode, "off")
+        self.assertTrue(arguments.tiles)
         self.assertEqual(environment["SPATIAL_PROFILE"], str(profile.resolve()))
-        self.assertEqual(config["iucn_reconciliation"], "automatic")
 
     def test_stage_validation_happens_before_factory(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -877,15 +813,13 @@ class CompletionContracts(unittest.TestCase):
 
             def command(name, argv, environment, report, deadline):
                 report["stages"].append({"name": name, "exit_code": 0})
-                if name == "pairs":
-                    p = out / "spatial/hydrobasins"
-                    record(p / "missing_relationships.parquet")
-                    write_json(
-                        p / "receipt.json", {"totals": {"omitted_distinct_relationships": 2}}
-                    )
-                if name == "coarse_cache":
-                    write_json(out / "coarse-tiles/map-metadata.json", {})
-                if name == "tiles":
+                if name == "build":
+                    import pyarrow as pa
+                    import pyarrow.parquet as pq
+
+                    (out / "cover-rows").mkdir()
+                    pq.write_table(pa.table({"hybas_id": [5, 5], "iucn_sis_id": [1, 2]}),
+                                   out / "cover-rows/missing_relationships.parquet")
                     write_json(out / "tiles/generations/fixture/serving.json", {})
                     (out / "tiles/current").symlink_to(
                         "generations/fixture", target_is_directory=True
@@ -915,7 +849,7 @@ class CompletionContracts(unittest.TestCase):
                             "--output",
                             str(out),
                             "--profile",
-                            str(ROOT / "config/spatial_semantics_iucn_richness_v3.toml"),
+                            str(ROOT / "config/profiles/richness-v3.toml"),
                             "--boundaries",
                             str(write_json(root / "boundaries.json", boundaries)),
                             "--artifact",
@@ -935,79 +869,13 @@ class CompletionContracts(unittest.TestCase):
                 "tiles/generations/fixture",
             )
             self.assertEqual(
-                json.loads((out / "coarse-tiles/map-metadata.json").read_text())["coverage_audit"][
-                    "omitted_distinct_relationships"
-                ],
-                2,
+                json.loads((out / "coverage-audit/coverage-summary.json").read_text()),
+                {"omitted_distinct_relationships": 2, "missing_geometry_basins": 1, "affected_species": 2},
             )
+            self.assertIn("coverage-audit", persisted)
             self.assertEqual(
                 json.loads((out / "run-report.json").read_text())["persistence_status"], "committed"
             )
-
-    def test_profiling_calibration_stage_and_extra_command_are_measured(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            sample = root / "sample.parquet"
-            record(sample)
-            census = write_json(root / "census.json", {})
-            extra = write_json(
-                root / "extra.json",
-                [
-                    {
-                        "name": "tiny-stress",
-                        "command": [sys.executable, "-c", "print('synthetic')"],
-                        "timeout": 5,
-                    }
-                ],
-            )
-            original_plan = profiler.bp.plan
-
-            def run(arguments):
-                # This contract exercises orchestration, with no real sample.
-                arguments.dry_run = True
-                _, stages, _ = profiler.bp.plan(arguments)
-                scan = next(stage for stage in stages if stage["name"] == "source_scan")
-                self.assertIn(str(census), scan["command"])
-                self.assertIn("--probe-root", scan["command"])
-                return {"status": "passed"}
-
-            with (
-                patch.object(profiler.bp, "run", run),
-                patch.object(profiler, "ROOT", profiler.ROOT),
-                patch.object(profiler, "OUT", profiler.OUT),
-                patch.object(profiler, "REPORT", profiler.REPORT),
-            ):
-                self.assertEqual(
-                    profiler.main(
-                        [
-                            "--root",
-                            str(root / "inputs"),
-                            "--output",
-                            str(root / "out"),
-                            "--report",
-                            str(root / "report"),
-                            "--sample",
-                            str(sample),
-                            "--profile",
-                            str(ROOT / "config/spatial_semantics_iucn_richness_v3.toml"),
-                            "--boundaries",
-                            str(write_json(root / "boundaries.json", {})),
-                            "--census",
-                            str(census),
-                            "--archive",
-                            "invented.zip",
-                            "--probe-root",
-                            str(root / "probe"),
-                            "--extra-stages",
-                            str(extra),
-                        ]
-                    ),
-                    0,
-                )
-            self.assertIs(profiler.bp.plan, original_plan)
-            report = json.loads((root / "report/profile-report.json").read_text())
-            self.assertEqual(report["measurements"][0]["stage"], "tiny-stress")
-            self.assertEqual(report["status"], "passed")
 
     def test_restoration_publication_uses_verified_selection_and_validator(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1264,74 +1132,6 @@ class OwnedProcessTests(unittest.TestCase):
                     self.assertEqual(report["stages"][0]["exit_code"], outcome)
                 else:
                     self.assertEqual(report["stages"], [])
-
-    def test_profiler_extra_stage_group_cleanup_preserves_reports_and_hooks(self):
-        for outcome in (None, 0, 3):
-            with self.subTest(outcome=outcome), self.fixture() as root:
-                sample = write_json(root / "sample.json", {"synthetic": True})
-                boundaries = write_json(root / "boundaries.json", {})
-                extra = write_json(
-                    root / "extra.json",
-                    [
-                        {
-                            "name": "owned",
-                            "command": self.command(root, outcome),
-                            "timeout": 1,
-                        }
-                    ],
-                )
-                original_plan, original_stage = profiler.bp.plan, profiler.bp.run_stage
-                threads = []
-                thread_factory = profiler.threading.Thread
-
-                def thread(*args, **kwargs):
-                    result = thread_factory(*args, **kwargs)
-                    threads.append(result)
-                    return result
-
-                with (
-                    patch.object(profiler.bp, "run", return_value={"status": "passed"}),
-                    patch.object(profiler, "sample", return_value={"cpu_stat": {}}),
-                    patch.object(profiler, "allocated", return_value=0),
-                    patch.object(profiler.threading, "Thread", thread),
-                    patch.object(profiler, "ROOT", profiler.ROOT),
-                    patch.object(profiler, "OUT", profiler.OUT),
-                    patch.object(profiler, "REPORT", profiler.REPORT),
-                ):
-                    args = [
-                        "--root",
-                        str(root / "input"),
-                        "--output",
-                        str(root / "output"),
-                        "--report",
-                        str(root / "report"),
-                        "--sample",
-                        str(sample),
-                        "--profile",
-                        str(ROOT / "config/spatial_semantics_iucn_richness_v3.toml"),
-                        "--boundaries",
-                        str(boundaries),
-                        "--extra-stages",
-                        str(extra),
-                    ]
-                    if outcome == 0:
-                        self.assertEqual(profiler.main(args), 0)
-                    else:
-                        with self.assertRaises(
-                            subprocess.TimeoutExpired
-                            if outcome is None
-                            else subprocess.CalledProcessError
-                        ):
-                            profiler.main(args)
-                self.assert_stopped(root)
-                self.assertIs(profiler.bp.plan, original_plan)
-                self.assertIs(profiler.bp.run_stage, original_stage)
-                self.assertTrue(threads)
-                self.assertTrue(all(not t.is_alive() for t in threads))
-                report = json.loads((root / "report/profile-report.json").read_text())
-                self.assertEqual(report["status"], "passed" if outcome == 0 else "failed")
-                self.assertEqual(report["measurements"][0]["stage"], "owned")
-                self.assertTrue((root / "report/owned.log").is_file())
 
     def test_cleanup_failure_preserves_original_interruption(self):
         child = SimpleNamespace()

@@ -534,10 +534,8 @@ def run_command(stage, output: Path, environment: dict, dashboard: Dashboard | N
                     rss = dashboard.stats["rss"]
                     if rss is not None:
                         result["peak_process_tree_rss_bytes"] = max(result["peak_process_tree_rss_bytes"] or 0, rss)
-                try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=0.25)
-                except subprocess.TimeoutExpired:
-                    pass
         except BaseException as error:
             _terminate_group(process)
             record_event(events, stage=stage["name"], kind="command_end", pid=os.getpid(), exit_code=process.returncode,

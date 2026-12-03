@@ -12,7 +12,7 @@ from typing import Any
 
 import pyogrio
 
-from ark_pipeline.cli.spatial_pairs import (
+from ark_pipeline.cli.spatial_sources import (
     REPOSITORY_ROOT,
     load_acquisition_manifest,
     spatial_files,
@@ -21,8 +21,8 @@ from ark_pipeline.runtime.provenance import atomic_json, iso_now, runtime_identi
 from ark_pipeline.spatial.coverage import SpatialProfile, load_spatial_profile
 
 DEFAULT_PROFILES = (
-    REPOSITORY_ROOT / "config" / "spatial_semantics_any_touch_v2.toml",
-    REPOSITORY_ROOT / "config" / "spatial_semantics_iucn_richness_v3.toml",
+    REPOSITORY_ROOT / "config" / "profiles/any-touch-v2.toml",
+    REPOSITORY_ROOT / "config" / "profiles/richness-v3.toml",
 )
 DEFAULT_OUTPUT = (
     REPOSITORY_ROOT

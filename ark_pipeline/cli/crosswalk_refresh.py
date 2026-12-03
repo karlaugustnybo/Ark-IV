@@ -16,7 +16,7 @@ import duckdb
 
 from ark_pipeline.cli.serving_metadata import source_file
 from ark_pipeline.cli.sources_acquire import load_manifest
-from ark_pipeline.cli.spatial_pairs import (
+from ark_pipeline.cli.spatial_sources import (
     REPOSITORY_ROOT,
     default_duckdb_memory_limit,
     default_duckdb_threads,
@@ -49,7 +49,7 @@ def verified_inputs(root: Path, goat_provenance: Path | None = None) -> tuple[di
     paths, records = {}, {}
     for source_id, logical_name, name in INPUTS:
         if source_id not in manifest.get("sources", {}):
-            raise ValueError(f"{source_id} is not registered; run just download")
+            raise ValueError(f"{source_id} is not registered; run just sources-update")
         paths[name] = source_file(root, manifest, source_id, logical_name, root / "unused")
         source = manifest["sources"][source_id]
         record = next(item for item in source["files"] if item["logical_name"] == logical_name)
@@ -99,22 +99,22 @@ def validate_generation(directory: Path, identity: dict, *, threads: int | None 
         con.execute(f"CREATE TEMP VIEW published AS SELECT * FROM read_parquet('{crosswalk_sql}')")
         total, unique, nulls = con.execute(
             "SELECT count(*), count(DISTINCT iucn_sis_id), count(*) FILTER (WHERE iucn_sis_id IS NULL) FROM published"
-        ).fetchone()
-        source_total, source_unique = con.execute("SELECT count(*), count(DISTINCT iucn_sis_id) FROM iucn").fetchone()
+        ).fetchall()[0]
+        source_total, source_unique = con.execute("SELECT count(*), count(DISTINCT iucn_sis_id) FROM iucn").fetchall()[0]
         missing = con.execute("""
             SELECT count(*) FROM (
                 (SELECT iucn_sis_id FROM iucn EXCEPT SELECT iucn_sis_id FROM published)
                 UNION ALL
                 (SELECT iucn_sis_id FROM published EXCEPT SELECT iucn_sis_id FROM iucn)
             )
-        """).fetchone()[0]
+        """).fetchall()[0][0]
         invalid = con.execute("""
             SELECT count(*) FROM published p LEFT JOIN goat g ON g.ncbi_taxid = p.matched_ncbi_species_taxid
             WHERE p.match_status IS NULL
                 OR p.match_status NOT IN ('MATCHED', 'REVIEW_UNRESOLVED', 'NO_GOAT_NCBI_CANDIDATE')
                 OR (p.match_status = 'MATCHED' AND (g.ncbi_taxid IS NULL OR g.goat_taxon_rank <> 'species'))
                 OR (p.match_status <> 'MATCHED' AND p.matched_ncbi_species_taxid IS NOT NULL)
-        """).fetchone()[0]
+        """).fetchall()[0][0]
         counts = dict(con.execute("SELECT match_status, count(*) FROM published GROUP BY match_status").fetchall())
     if not total or total != unique or nulls or source_total != source_unique or total != source_total or missing or invalid:
         raise ValueError("crosswalk identity/row reconciliation failed")

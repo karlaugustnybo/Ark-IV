@@ -16,7 +16,7 @@ from ark_pipeline.cli.h3_fixture_partitions import run as produce
 from ark_pipeline.cli.h3_fixture_validate import run as validate
 from ark_pipeline.cli.h3_tree_pilot import run as compare_base
 
-PROFILE = Path(__file__).resolve().parents[1] / "config/spatial_semantics_any_touch_v2.toml"
+PROFILE = Path(__file__).resolve().parents[1] / "config/profiles/any-touch-v2.toml"
 
 
 class H3FixtureTests(unittest.TestCase):

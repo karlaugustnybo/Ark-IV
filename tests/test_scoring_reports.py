@@ -14,8 +14,8 @@ from ark_pipeline.cli.spatial_calibrate import calibrate, repair_effects
 from ark_pipeline.spatial.coverage import load_spatial_profile
 
 ROOT = Path(__file__).parents[1]
-FAST = ROOT / 'config/spatial_semantics_iucn_richness_v3_fast.toml'
-CORRECT = ROOT / 'config/spatial_semantics_iucn_richness_v3.toml'
+FAST = ROOT / 'config/profiles/richness-v3-fast.toml'
+CORRECT = ROOT / 'config/profiles/richness-v3.toml'
 
 
 class ScoringReportTests(unittest.TestCase):

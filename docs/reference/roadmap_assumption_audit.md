@@ -67,10 +67,10 @@ evidence only. The saved machine-readable report is
 
 ## Evidence locations
 
-- **A01–A05:** `ark_pipeline/spatial/coverage.py`, both `config/spatial_semantics_*.toml`, `tests/test_spatial_pipeline.py`, `tests/test_antimeridian_unwrap.py`, and [spatial experiments](../performance/spatial_hierarchy_and_simplification_benchmark.md).
-- **A06/A08:** `ark_pipeline/aggregation/pairs.py`, `aggregation/species_lists.py`, `builders/species_metadata.py`, `backend/schema.sql`, and the [field lineage inventory](../../methodology.md#14-field-lineage-and-intentional-information-reduction).
+- **A01–A05:** `ark_pipeline/spatial/coverage.py`, the `config/profiles/*.toml` spatial profiles, `tests/test_spatial_pipeline.py`, `tests/test_antimeridian_unwrap.py`, and [spatial experiments](../performance/spatial_hierarchy_and_simplification_benchmark.md).
+- **A06/A08:** `ark_pipeline/aggregation/pairs.py`, `aggregation/species_lists.py`, `builders/species_metadata.py`, `backend/store.py`, and the [field lineage inventory](../../methodology.md#14-field-lineage-and-intentional-information-reduction).
 - **A07:** `ark_pipeline/cli/crosswalk_match.py`, `cli/crosswalk_refresh.py`, `tests/test_refresh_crosswalk.py`, and the [historical crosswalk report](../pipeline/06_iucn_goat_global_crosswalk.md).
-- **A09–A13:** `ark_pipeline/cli/sources_download_goat.mjs`, `builders/species_metadata.py`, `builders/coarse_cache.py`, `tests/test_global_build.py`, `tests/test_serving_metrics.py`, and `frontend/src/lib/stores/weights.ts`.
+- **A09–A13:** `ark_pipeline/sources/goat.py`, `builders/species_metadata.py`, `builders/coarse_cache.py`, `tests/test_global_build.py`, `tests/test_serving_metrics.py`, and `frontend/src/lib/stores/weights.ts`.
 - **A14–A17:** `ark_pipeline/spatial/boundaries.py`, `builders/species_metadata.py`, `frontend/src/lib/map/mapDomains.ts`, `frontend/src/lib/components/Map.svelte`, and [boundary documentation](boundary_filtering.md).
 - **A18–A20:** `config/data_sources.toml`, `ark_pipeline/cli/sources_acquire.py`, `cli/serving_prepare.py`, `cli/serving_tiles.py`, `runtime/forecasts.py`, and [benchmark methodology](../pipeline/08_pipeline_benchmark.md).
 

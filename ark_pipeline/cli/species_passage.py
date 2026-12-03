@@ -18,7 +18,7 @@ from pathlib import Path
 import duckdb
 import pyogrio
 
-from ark_pipeline.cli.spatial_pairs import DEFAULT_PROFILE
+from ark_pipeline.cli.spatial_sources import DEFAULT_PROFILE
 from ark_pipeline.runtime.provenance import atomic_json, sha256
 from ark_pipeline.spatial.coverage import exact_intersecting_cells_native, load_spatial_profile
 

@@ -7,8 +7,9 @@ and omitted when its source has no defensible match.
 
 ## Required inputs
 
-`just global-build-preview` expects these snapshot files below
-`GLOBAL_DATA_ROOT` (the default is the project's mounted external disk):
+The metadata stage of `just data-build` expects these snapshot files below
+`GLOBAL_DATA_ROOT` (the default is the project's mounted external disk); the
+distributions come from the graph's own list export:
 
 | Relative path | Purpose |
 |---|---|
@@ -16,8 +17,8 @@ and omitted when its source has no defensible match.
 | `TOL/tol_species.tsv` | GoaT/NCBI lineage and sequencing evidence |
 | `gbif_backbone_species.tsv` | Accepted GBIF taxon IDs for exact record links |
 | `2024_EDGE_species_external_with_gbif.tsv` | Global EDGE ranks and groups |
-| `h3_aggregated/h3_res3_species_global_merged.parquet` | Global overview distributions |
-| `h3_aggregated/res7_merged_parts/` | Fine distributions served per visible tile |
+| `GLOBAL_PREVIEW_ROOT/spatial/serving/current/h3_res3_species_global_merged.parquet` | Global overview distributions (built) |
+| `GLOBAL_PREVIEW_ROOT/spatial/serving/current/res7_merged_parts/` | Fine distributions served per visible tile (built) |
 
 The reviewed IUCN–GoaT crosswalk is generated locally at
 `data/exports/iucn_goat_global/iucn_goat_crosswalk.parquet` and is ignored by
@@ -45,7 +46,7 @@ exclusive “GoaT Data Deficient” DNA category rather than guessed from a name
 ## Distribution and highlighting scale
 
 The resolution-7 source contains more than 30 billion cell–species
-relationships, so it is neither expanded into PostgreSQL nor inverted. The
+relationships, so it is neither expanded into a serving relation nor inverted. The
 build exports one compact inverse list per species at resolution 3. When a
 species is highlighted over a fine map, the browser maps visible resolution-7
 cells to their resolution-3 parent. This keeps the interaction global and

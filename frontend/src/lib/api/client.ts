@@ -1,10 +1,9 @@
-import { withCoverageProfile } from '$lib/map/coverageProfile';
-import { config } from '$lib/config';
+import { withCoverageProfile } from '#lib/map/coverageProfile.ts';
+import { config } from '#lib/config.ts';
 import type { components } from './schema';
 
 export type StatsResponse = components['schemas']['StatsResponse'];
 export type SpeciesPage = components['schemas']['SpeciesPage'];
-export type SpeciesRow = components['schemas']['SpeciesRow'];
 export type SpeciesSuggestion = components['schemas']['SpeciesSuggestion'];
 export type SpeciesSuggestions = components['schemas']['SpeciesSuggestions'];
 export type SpeciesCellsResponse = components['schemas']['SpeciesCellsResponse'];
@@ -55,12 +54,8 @@ export const api = {
     ),
   phylogeneticScenario: (params: URLSearchParams, signal?: AbortSignal) =>
     get<PhylogeneticPage>('/api/analysis/phylogenetic', params, { signal }),
-  assessmentDetails: (gbifAcceptedId: string, signal?: AbortSignal) =>
-    get<AssessmentDetails>(
-      `/api/species/${encodeURIComponent(gbifAcceptedId)}/assessment`,
-      undefined,
-      { signal }
-    ),
+  assessmentDetails: (arkId: number, signal?: AbortSignal) =>
+    get<AssessmentDetails>(`/api/species/${arkId}/assessment`, undefined, { signal }),
   coverageProfiles: (signal?: AbortSignal) =>
     get<components['schemas']['CoverageProfilesResponse']>('/api/coverage-profiles', undefined, {
       signal
@@ -74,14 +69,9 @@ export const api = {
       new URLSearchParams({ search, limit: String(limit) }),
       { signal }
     ),
-  speciesCells: (
-    gbifAcceptedId: string,
-    resolution: number,
-    signal?: AbortSignal,
-    includePassage = false
-  ) =>
+  speciesCells: (arkId: number, resolution: number, signal?: AbortSignal, includePassage = false) =>
     get<SpeciesCellsResponse>(
-      `/api/species/${encodeURIComponent(gbifAcceptedId)}/cells`,
+      `/api/species/${arkId}/cells`,
       new URLSearchParams({
         resolution: String(resolution),
         include_passage: String(includePassage)

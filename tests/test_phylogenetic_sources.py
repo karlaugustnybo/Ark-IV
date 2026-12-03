@@ -7,7 +7,6 @@ from pathlib import Path
 
 from ark_pipeline.cli.sources_acquire import (
     Source,
-    is_due,
     load_catalogue,
     request_headers,
     validate_input_files,
@@ -35,7 +34,7 @@ class PhylogeneticSourceTests(unittest.TestCase):
             self.assertEqual(registered.get('download_url'), source['url'])
             self.assertNotIn(source['id'], catalogue.profiles['authorized']['required_sources'])
 
-    def test_checksum_is_verified_before_registration_and_changed_pins_are_due(self):
+    def test_checksum_is_verified_before_registration(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'tree.tre'
             path.write_text('(a:1,b:1):0;')
@@ -43,10 +42,6 @@ class PhylogeneticSourceTests(unittest.TestCase):
             source = Source(dict(id='tree', required_files=['tree.tre'], update_policy='pinned',
                                  release='r1', file_sha256={'tree.tre': digest}))
             self.assertEqual(validate_input_files(source, {'tree.tre': path}), [])
-            current = dict(release='r1', files=[dict(logical_name='tree.tre', sha256=digest)])
-            self.assertFalse(is_due(source, current, False))
-            current['files'][0]['sha256'] = 'changed'
-            self.assertTrue(is_due(source, current, False))
             path.write_text('(a:2,b:2):0;')
             self.assertTrue(any('pinned checksum' in s for s in validate_input_files(source, {'tree.tre': path})))
 

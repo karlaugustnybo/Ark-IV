@@ -58,7 +58,7 @@ class CrosswalkInvestigationTests(unittest.TestCase):
                                             [str(root / 'screened.parquet')]).fetchall(),
                                  [('MATCHED',), ('REVIEW_UNRESOLVED',)])
                 self.assertEqual(con.execute('SELECT iucn_redlist_category FROM read_parquet(?) WHERE iucn_sis_id=1',
-                                            [str(root / 'screened.parquet')]).fetchone()[0], 'Vulnerable')
+                                            [str(root / 'screened.parquet')]).fetchall()[0][0], 'Vulnerable')
             rows = [json.loads(line) for line in evidence.read_text().splitlines()]
             rows[0]['col_concept_conflict'] = False
             rows[0]['col_xr'].update(status='shared_name_concept', goat_name_concepts=['a'])

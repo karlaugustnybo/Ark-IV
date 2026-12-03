@@ -9,10 +9,7 @@ body {
   --species-blue-cell: rgb(176, 202, 227);
   --species-blue-cell-border: rgb(123, 163, 193);
 }
-.page-loading {
-  padding: 4rem;
-  color: var(--color-gray-600);
-}
+
 .error-message {
   color: #9f2e22;
   font-family: var(--font-sans);
@@ -266,10 +263,13 @@ body {
 }
 .species-results {
   position: absolute;
-  top: calc(100% - 0.65rem);
-  left: 0.8rem;
-  right: 0.8rem;
-  overflow: hidden;
+  z-index: 2;
+  top: calc(100% + 0.3rem);
+  left: 0;
+  right: 0;
+  max-height: min(22rem, 55vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: #fffefb;
   border: 1px solid var(--color-tinted-cream);
   border-radius: var(--border-radius-base);
@@ -416,12 +416,7 @@ body {
   text-align: center;
   color: var(--color-gray-600);
 }
-.record-with-source {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-}
+
 .source-link {
   display: inline-flex;
   align-items: center;
@@ -457,9 +452,6 @@ body {
 }
 .source-link svg {
   flex: 0 0 auto;
-}
-.nav-toggle {
-  display: none;
 }
 .species-table-toolbar {
   width: min(90%, 1180px);
@@ -799,10 +791,6 @@ body {
   flex-wrap: wrap;
   gap: var(--space-8);
 }
-.map-options .system-filter {
-  flex: 0 1 auto;
-  min-width: 0;
-}
 .normalization-control {
   position: relative;
   z-index: 5;
@@ -1051,45 +1039,11 @@ body {
     clip-path: inset(0 0 0 0 round var(--border-radius-lg));
   }
 }
-.visually-hidden {
-  position: absolute !important;
-  width: 1px !important;
-  height: 1px !important;
-  padding: 0 !important;
-  margin: -1px !important;
-  overflow: hidden !important;
-  clip: rect(0, 0, 0, 0) !important;
-  white-space: nowrap !important;
-  border: 0 !important;
-}
-.nav-right a[aria-current='page'] {
-  color: var(--color-accent-brown);
-}
-.nav-right a[aria-current='page']::after {
-  transform: scaleX(1);
-}
-@media (max-width: 380px) {
-  .site-navbar {
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 0.5rem;
-  }
-  .nav-left {
-    width: 100%;
-    justify-content: center;
-  }
-  .nav-right {
-    justify-content: center;
-    max-width: 100%;
-  }
-}
 
 /* Methodology — editorial methods page */
-.about-data-page,
 .methodology-page {
   --method-rule: color-mix(in srgb, var(--color-accent-brown) 16%, transparent);
 }
-.about-data-page .tutorial-header,
 .methodology-page .tutorial-header {
   max-width: 850px;
   margin-inline: auto;
@@ -1101,12 +1055,10 @@ body {
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
-.about-data-page .tutorial-intro,
 .methodology-page .tutorial-intro {
   max-width: 720px;
   margin-inline: auto;
 }
-.about-data-page .about-content > p,
 .methodology-page .about-content > p {
   color: var(--color-gray-700);
   line-height: var(--leading-loose);
@@ -1340,15 +1292,6 @@ body {
 }
 
 @media (max-width: 760px) {
-  .site-navbar {
-    padding-inline: 1rem;
-  }
-  .nav-right {
-    gap: 0.6rem;
-  }
-  .nav-right a {
-    font-size: 0.74rem;
-  }
   .fs-wrap {
     width: 95%;
   }

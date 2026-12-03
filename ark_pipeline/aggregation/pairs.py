@@ -134,7 +134,7 @@ def aggregate_sorted_pairs(
         # Parent cardinality is small. Reduce it natively before sorting, rather
         # than sorting billions of repeated parent/species rows.
         source_query = f"SELECT DISTINCT {RES3_PARENT_SQL} AS h3_index, iucn_sis_id FROM ({source_query})"
-    reader = connection.execute(f"""
+    reader = connection.sql(f"""
         SELECT h3_index, iucn_sis_id
         FROM ({source_query})
         ORDER BY h3_index, iucn_sis_id

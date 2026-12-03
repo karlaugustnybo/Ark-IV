@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { withCoverageProfile } from '$lib/map/coverageProfile';
-  import { growthStageHelp, relativeDay, type ResearchEntry } from '$lib/research';
+  import { withCoverageProfile } from '#lib/map/coverageProfile.ts';
+  import { growthStageHelp, relativeDay, type ResearchEntry } from '#lib/research.ts';
   import GrowthIcon from './GrowthIcon.svelte';
 
   /** Page frame for one study, after the digital garden's essay layout. */

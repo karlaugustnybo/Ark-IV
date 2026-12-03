@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { withCoverageProfile } from '$lib/map/coverageProfile';
+  import { withCoverageProfile } from '#lib/map/coverageProfile.ts';
 </script>
 
 <svelte:head><title>Tutorial · Ark-IV</title></svelte:head>
@@ -73,8 +73,9 @@
         <div class="split-body">
           <div class="tutorial-content">
             <p>
-              Open the sliders and customise how each IUCN threat level and DNA sampling status
-              contributes to the priority score. Results update immediately.
+              Choose <strong>Custom weights</strong>, then open the sliders to set how each IUCN
+              threat level and DNA sampling status contributes to the priority score. Results update
+              immediately.
             </p>
           </div>
           <figure class="tutorial-figure">
@@ -151,9 +152,22 @@
               Each cell's color represents its priority score, running from the low to the high end
               of the selected palette. Choose Turbo, Viridis, Cividis, or Inferno above the map;
               Viridis, Cividis, and Inferno are designed to remain readable with common forms of
-              colour-vision deficiency. Enable species-count normalization to compare the average
+              colour-vision deficiency. The same menu switches between linear, logarithmic, and
+              Jenks natural-breaks scales, and species-count normalization compares the average
               pressure per species instead of favouring cells simply because they contain more
               species.
+            </p>
+            <p>
+              Each scale has a tuning number. The logarithmic scale takes an <strong>offset</strong>
+              (higher values move it toward linear) and a <strong>gamma</strong>: above 1 pushes
+              medium scores down so the highest cells stand out, below 1 lifts them, and 1 leaves
+              the log scale unchanged. Jenks takes the <strong>number of colour classes</strong>.
+            </p>
+            <p>
+              <strong>Phylogenetic gap</strong> scores each cell by extinction probability times the
+              evolutionary history that is still unsequenced. <strong>Custom weights</strong>
+              uses your IUCN-category and missing-DNA sliders instead. Turn on
+              <strong>Range rarity</strong> to let small-ranged species count for more.
             </p>
           </div>
           <figure class="tutorial-figure">
@@ -168,7 +182,7 @@
                 >Download the color intensity clip.</a
               ></video
             >
-            <figcaption>Brighter colors show higher-priority regions.</figcaption>
+            <figcaption>Higher-priority cells sit toward the high end of the palette.</figcaption>
           </figure>
         </div>
       </div>
@@ -199,8 +213,9 @@
         <div class="tutorial-content">
           <h3>Adjusting Weights in Real-Time</h3>
           <p>
-            Move any slider while viewing the map. The raw counts already in map tiles are rescored
-            in the browser, so every visible cell recolors without a species-data request.
+            Under Custom weights, move any slider while viewing the map. The raw counts already in
+            map tiles are rescored in the browser, so every visible cell recolors without a
+            species-data request.
           </p>
         </div>
         <figure class="tutorial-figure">
@@ -219,7 +234,14 @@
         </figure>
       </div>
       <div class="tutorial-subsection layout-single-column is-visible">
-        <div class="tutorial-content"><h3>Extra Functionality</h3></div>
+        <div class="tutorial-content">
+          <h3>Search &amp; Fullscreen</h3>
+          <p>
+            Type a species name in the map's search box to highlight its range, or paste an H3 cell
+            index to jump straight to that cell. The page address keeps the selected cell, so you
+            can share a link to it. Press <kbd>F</kbd> or use the fullscreen button for the full map area.
+          </p>
+        </div>
         <figure class="tutorial-figure">
           <video
             class="feature-gif"
@@ -245,10 +267,10 @@
             <tr><td><strong>Mouse drag</strong></td><td>Pan the map</td></tr><tr
               ><td><strong>Mouse scroll / pinch</strong></td><td>Zoom in or out</td></tr
             ><tr><td><strong>Click cell</strong></td><td>Open its species details</td></tr><tr
-              ><td><strong>System buttons</strong></td><td
+              ><td><strong>System buttons</strong> or <kbd>1</kbd>–<kbd>4</kbd></td><td
                 >Switch between all, terrestrial, freshwater, and marine layers</td
               ></tr
-            >
+            ><tr><td><kbd>F</kbd></td><td>Toggle fullscreen</td></tr>
           </tbody>
         </table>
       </div>

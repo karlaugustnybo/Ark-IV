@@ -89,7 +89,7 @@ def execute_cell_reduction(connection: duckdb.DuckDBPyConnection, query: str, ca
     if not canonical:
         connection.execute(query)
         return
-    previous = connection.execute("SELECT current_setting('disabled_optimizers')").fetchone()[0]
+    previous = connection.execute("SELECT current_setting('disabled_optimizers')").fetchall()[0][0]
     disabled = ','.join(dict.fromkeys([*[v for v in previous.split(',') if v],
                                       'join_order', 'build_side_probe_side']))
     connection.execute('SET disabled_optimizers=?', [disabled])
@@ -125,7 +125,7 @@ def build_jurisdictions(connection: duckdb.DuckDBPyConnection, list_paths: list[
         emit(phase='Mapped-cell jurisdiction intersections', completed=cells,
              unit='mapped cells', jurisdiction_memberships=relationships)
 
-    with connection.execute(query).to_arrow_reader(batch_cells) as reader, pq.ParquetWriter(temporary, schema, compression='zstd') as writer:
+    with connection.sql(query).to_arrow_reader(batch_cells) as reader, pq.ParquetWriter(temporary, schema, compression='zstd') as writer:
         pool = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn'),
                                    initializer=_initialize_jurisdiction_worker, initargs=(boundaries,)) if workers > 1 else None
         pending = deque()
@@ -181,14 +181,14 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
     connection.execute(f"""CREATE OR REPLACE TEMP VIEW analytical_pairs AS
         SELECT {'' if canonical else 'DISTINCT'} h3_cell::UBIGINT AS h3_index, unnest(species_ids)::BIGINT AS iucn_sis_id
         FROM read_parquet({source}, hive_partitioning=false)""")
-    invalid = 0 if canonical else connection.execute('SELECT count(*) FROM analytical_pairs WHERE ((h3_index >> 52) & 15) != 7 OR h3_index IS NULL OR iucn_sis_id IS NULL').fetchone()[0]
+    invalid = 0 if canonical else connection.execute('SELECT count(*) FROM analytical_pairs WHERE ((h3_index >> 52) & 15) != 7 OR h3_index IS NULL OR iucn_sis_id IS NULL').fetchall()[0][0]
     if invalid:
         raise ValueError('Global denominators require nonnull resolution-7 memberships')
     areas_path = output / 'cell_areas.parquet'
     emit('phase', phase='Mapped-cell areas', force=True)
     area_query = (f'SELECT h3_cell AS h3_index FROM read_parquet({source}, hive_partitioning=false) WHERE len(species_ids)>0 ORDER BY h3_cell'
                   if canonical else 'SELECT DISTINCT h3_index FROM analytical_pairs ORDER BY h3_index')
-    reader = connection.execute(area_query).to_arrow_reader(65536)
+    reader = connection.sql(area_query).to_arrow_reader(65536)
     schema = pa.schema([('h3_index', pa.uint64()), ('cell_area_km2', pa.float64())])
     with reader, pq.ParquetWriter(areas_path, schema, compression='zstd') as writer:
         for batch in reader:
@@ -246,7 +246,7 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
         # Input: distinct-cell jurisdiction catalogue, not range geometry.
         if connection.execute(f'''SELECT count(*) FROM read_parquet({sql_path(jurisdictions)})
             WHERE h3_index IS NULL OR ((h3_index::UBIGINT >> 52) & 15) != 7
-                OR framework IS NULL OR framework='' OR code IS NULL OR code='' ''').fetchone()[0]:
+                OR framework IS NULL OR framework='' OR code IS NULL OR code='' ''').fetchall()[0][0]:
             raise ValueError('Jurisdictions require nonnull resolution-7 cells, frameworks and codes')
         stewardship_memberships = (f'''SELECT unnest(species_ids)::BIGINT AS iucn_sis_id,
             b.framework, b.code, a.cell_area_km2
@@ -276,9 +276,9 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
             TO {sql_path(output / 'stewardship.parquet')} (FORMAT PARQUET, COMPRESSION ZSTD)""", canonical)
     if weights:
         connection.execute(f"CREATE OR REPLACE TEMP VIEW analytical_weights AS SELECT * FROM read_parquet({sql_path(weights)})")
-        if connection.execute('SELECT count(*) FROM (SELECT iucn_sis_id FROM analytical_weights GROUP BY 1 HAVING count(*)>1)').fetchone()[0]:
+        if connection.execute('SELECT count(*) FROM (SELECT iucn_sis_id FROM analytical_weights GROUP BY 1 HAVING count(*)>1)').fetchall()[0][0]:
             raise ValueError('Duplicate species weights')
-        if connection.execute('SELECT count(*) FROM analytical_weights WHERE weight < 0 OR NOT isfinite(weight)').fetchone()[0]:
+        if connection.execute('SELECT count(*) FROM analytical_weights WHERE weight < 0 OR NOT isfinite(weight)').fetchall()[0][0]:
             raise ValueError('Weights must be finite and nonnegative')
         fine = output / 'range_rarity_res7.parquet'
         connection.execute(f"""COPY (SELECT p.h3_index,
@@ -304,16 +304,12 @@ def build_spatial_analytics(connection: duckdb.DuckDBPyConnection, list_paths: l
     return result
 
 
-def build_rarity_sums(connection: duckdb.DuckDBPyConnection, ranges: Path, species: Path,
-                      systems: Path, output: Path, metadata: str) -> int:
-    """Write per-cell sums of 1/N_s by system and threat/DNA bucket.
+def classify_rarity_species(connection: duckdb.DuckDBPyConnection, ranges: Path, species: Path,
+                            systems: Path) -> None:
+    """Create temp table `rarity_species`: one row per scored species and system.
 
-    These are the sufficient statistics for a range-rarity map with editable
-    weights: score(c) = sum(w_threat * w_dna * rarity) over the 30 buckets, and
-    adding `point_only_rarity` includes point-only species (unknown support
-    counts as not point-only). Bucket predicates are the base map's, so species
-    outside them contribute nothing. Only nonzero buckets get rows. Coarse cells
-    sum their fine rows, so each scored species totals one unit per resolution.
+    Columns: iucn_sis_id, system, threat, dna, share (1/N_s), point_only.
+    Shared by the SQL builder and the matrix port so both use one classification.
     """
     threat = ' '.join(f"WHEN {sql} THEN '{key}'" for key, sql in THREAT_SCORE_PREDICATES.items())
     dna = ' '.join(f"WHEN {sql} THEN '{key}'" for key, sql in DNA_SCORE_PREDICATES.items())
@@ -342,6 +338,20 @@ def build_rarity_sums(connection: duckdb.DuckDBPyConnection, ranges: Path, speci
             JOIN info USING(iucn_sis_id)
             LEFT JOIN flags f USING(gbif_accepted_id))
         SELECT * FROM ({by_system}) WHERE threat IS NOT NULL AND dna IS NOT NULL""")
+
+
+def build_rarity_sums(connection: duckdb.DuckDBPyConnection, ranges: Path, species: Path,
+                      systems: Path, output: Path, metadata: str) -> int:
+    """Write per-cell sums of 1/N_s by system and threat/DNA bucket.
+
+    These are the sufficient statistics for a range-rarity map with editable
+    weights: score(c) = sum(w_threat * w_dna * rarity) over the 30 buckets, and
+    adding `point_only_rarity` includes point-only species (unknown support
+    counts as not point-only). Bucket predicates are the base map's, so species
+    outside them contribute nothing. Only nonzero buckets get rows. Coarse cells
+    sum their fine rows, so each scored species totals one unit per resolution.
+    """
+    classify_rarity_species(connection, ranges, species, systems)
     fine = output / 'rarity_sums_res7.parquet'
     connection.execute(f"""COPY (SELECT p.h3_index, s.system, s.threat, s.dna,
             coalesce(sum(s.share) FILTER (WHERE NOT s.point_only), 0)::DOUBLE AS rarity,
@@ -355,7 +365,7 @@ def build_rarity_sums(connection: duckdb.DuckDBPyConnection, ranges: Path, speci
             {metadata}
         FROM read_parquet({sql_path(fine)}) GROUP BY ALL ORDER BY 1, 2, 3, 4)
         TO {sql_path(output / 'rarity_sums_res3.parquet')} (FORMAT PARQUET, COMPRESSION ZSTD)""")
-    return connection.execute('SELECT count(DISTINCT iucn_sis_id) FROM rarity_species').fetchone()[0]
+    return connection.execute('SELECT count(DISTINCT iucn_sis_id) FROM rarity_species').fetchall()[0][0]
 
 
 def support_summary(connection, support_paths: list[Path], h3_index: int) -> dict:
@@ -367,7 +377,7 @@ def support_summary(connection, support_paths: list[Path], h3_index: int) -> dic
         SELECT count(*), count(*) FILTER(WHERE mask & 1 != 0),
         count(*) FILTER(WHERE mask & 2 != 0), count(*) FILTER(WHERE mask & 4 != 0),
         count(*) FILTER(WHERE bit_count(mask & 7)>1), count(*) FILTER(WHERE mask=0 OR mask & 8 != 0)
-        FROM species""", [h3_index]).fetchone()
+        FROM species""", [h3_index]).fetchall()[0]
     counts = dict(zip(('species', 'polygon', 'point', 'hydrobasin', 'multiple', 'unknown'), rows))
     return {**counts, 'fractions': {k: v / rows[0] if rows[0] else None for k, v in counts.items() if k != 'species'},
             'interpretation': 'source support; overlapping fractions, not biological confidence'}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import platform
 import resource
 import sys
@@ -97,10 +98,8 @@ def benchmark(output: Path, tips: int = 32768, cells: int = 100, richness: int =
             while not stop.is_set():
                 allocated = 0
                 for path in scratch.rglob('*'):
-                    try:
+                    with contextlib.suppress(FileNotFoundError):
                         allocated += path.stat().st_blocks * 512 if path.is_file() else 0
-                    except FileNotFoundError:
-                        pass
                 observations['scratch_allocated_peak_bytes'] = max(observations['scratch_allocated_peak_bytes'], allocated)
                 observations['process_rss_peak_bytes'] = max(observations['process_rss_peak_bytes'], process.memory_info().rss)
                 observations['samples'] += 1

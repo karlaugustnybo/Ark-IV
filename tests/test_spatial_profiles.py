@@ -11,24 +11,26 @@ from pathlib import Path
 import geopandas as gpd
 import h3
 import h3.api.numpy_int as h3_int
-import pyarrow.parquet as pq
 import pyogrio
 from shapely.geometry import box
 
-from ark_pipeline.cli.spatial_pairs import build, pair_stage_identities
+from ark_pipeline.aggregation.species_lists import SOURCE_BITS
+from ark_pipeline.covers.build import build_covers
+from ark_pipeline.covers.rows import production_inputs
+from ark_pipeline.profiles import spatial_payload
 from ark_pipeline.runtime.provenance import sha256
 from ark_pipeline.spatial.coverage import exact_intersecting_cells_native, load_spatial_profile
+from tests.spatial_fixtures import native_generation
+from tests.test_covers import entries
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
+PROFILE_NAMES = ("profiles/richness-v3.toml", "profiles/richness-v3-partial-basins.toml",
+                 "profiles/richness-v3-passage-partial-basins.toml")
 
 
 class PartialSpatialProfileTests(unittest.TestCase):
     def test_seasonal_membership_and_identity_across_all_evidence_routes(self) -> None:
-        profiles = [load_spatial_profile(CONFIG / name) for name in (
-            "spatial_semantics_iucn_richness_v3.toml",
-            "spatial_semantics_iucn_richness_v3_partial_basins.toml",
-            "spatial_semantics_iucn_richness_v3_with_passage_partial_basins.toml",
-        )]
+        profiles = [load_spatial_profile(CONFIG / name) for name in PROFILE_NAMES]
         geometry = box(12.5680, 55.6760, 12.5682, 55.6762)
         expected_cells = set(exact_intersecting_cells_native(geometry, profiles[0]).cells)
         self.assertTrue(expected_cells)
@@ -82,32 +84,21 @@ class PartialSpatialProfileTests(unittest.TestCase):
             (root / "acquisition").mkdir()
             manifest = {"schema_version": 1, "sources": sources}
             (root / "acquisition/current.json").write_text(json.dumps(manifest))
-            identities = []
+            point = h3_int.str_to_int(h3.latlng_to_cell(55.6761, 12.5681, 7))
+            routes = ((100, SOURCE_BITS["polygon"], expected_cells), (200, SOURCE_BITS["point"], {point}),
+                      (300, SOURCE_BITS["hydrobasin"], expected_cells))
             expected_seasons = ((1, 2, 3, 5), (1, 2, 3, 5), (1, 2, 3, 4, 5))
             for profile, seasons in zip(profiles, expected_seasons, strict=True):
                 with self.subTest(profile=profile.profile_id):
                     self.assertEqual(profile.seasonality, seasons)
                     output = root / profile.profile_id
-                    report = build(root, output, profile, set(), force=False, workers=1,
-                                   scratch_dir=root / "scratch", memory_limit="256MB", threads=1)
-                    records, stage_ids = pair_stage_identities(root, manifest, profile)
-                    identities.append(stage_ids)
-                    self.assertEqual(report["semantic_profile"], {
-                        "id": profile.profile_id, "sha256": profile.digest})
-                    for record in records:
-                        name = record["logical_name"]
-                        stem = Path(name).stem
-                        pairs = pq.read_table(output / "archives" / stem / "res7_pairs.parquet").to_pylist()
-                        offset = {"ranges.zip": 100, "points.zip": 200, "basins.zip": 300}[name]
-                        expected_species = {offset + season for season in seasons}
-                        self.assertEqual({row["iucn_sis_id"] for row in pairs}, expected_species)
-                        for species in expected_species:
-                            cells = {row["h3_index"] for row in pairs if row["iucn_sis_id"] == species}
-                            expected = ({h3_int.str_to_int(h3.latlng_to_cell(55.6761, 12.5681, 7))}
-                                        if name == "points.zip" else expected_cells)
-                            self.assertEqual(cells, expected)
-                    reused = build(root, output, profile, set(), force=False, workers=1,
-                                   scratch_dir=root / "scratch", memory_limit="256MB", threads=1)
-                    self.assertTrue(all(item["status"] == "reused" for item in reused["archives"]))
-            self.assertNotEqual(identities[0], identities[1])
-            self.assertNotEqual(identities[1], identities[2])
+                    result = native_generation(root, output, profile)
+                    self.assertEqual(entries(result["matrix_root"]), {
+                        (int(cell), offset + season, bits)
+                        for offset, bits, cells in routes for season in seasons for cell in cells})
+                    reused = build_covers(production_inputs(root, profile).sources, output / "cover-rows/rows.parquet",
+                                          output / "covers", profile, "fixture")
+                    self.assertEqual(reused["units_computed"], 0)
+            # The graph keys the spatial stages on this payload: each profile is its own build.
+            payloads = [json.dumps(spatial_payload(CONFIG / name), sort_keys=True) for name in PROFILE_NAMES]
+            self.assertEqual(len(set(payloads)), 3)

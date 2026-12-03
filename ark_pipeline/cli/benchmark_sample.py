@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Build a deterministic, size-stratified IUCN polygon benchmark fixture."""
+"""The benchmark fixture: a deterministic, size-stratified IUCN polygon sample.
+
+`build_sample` draws it from the registered spatial sources; `select_sample`
+applies the current row policy to it; `source_scan` measures the population it
+was drawn from. The fixture graph (`ark build fixture`) runs all three.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +12,13 @@ import argparse
 import hashlib
 import heapq
 import inspect
+import json
 import math
+import multiprocessing
 import tempfile
 import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -18,9 +27,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
 
-from ark_pipeline.cli.spatial_pairs import (
+from ark_pipeline.cli.spatial_sources import (
     REPOSITORY_ROOT,
     exclusion_reason_values,
+    inspect_archive,
     iter_arrow_batches,
     load_acquisition_manifest,
     spatial_files,
@@ -30,16 +40,19 @@ from ark_pipeline.runtime.progress import emit
 from ark_pipeline.runtime.provenance import (
     atomic_json,
     dependency_identity,
+    identity_digest,
     iso_now,
     runtime_identity,
     sha256,
 )
+from ark_pipeline.spatial import census as census_module
+from ark_pipeline.spatial.census import census_bounds, iter_census_batches
 from ark_pipeline.spatial.coverage import (
     load_spatial_profile,
 )
 
 DEFAULT_PROFILE = (
-    REPOSITORY_ROOT / "config" / "spatial_semantics_iucn_richness_v3.toml"
+    REPOSITORY_ROOT / "config" / "profiles/richness-v3.toml"
 )
 DEFAULT_OUTPUT = (
     REPOSITORY_ROOT
@@ -431,6 +444,141 @@ def build_sample(
     }
     atomic_json(output.with_suffix(".json"), report)
     return report
+
+
+def row_policy(profile) -> dict:
+    return {"presence": list(profile.presence), "origin": list(profile.origin), "seasonality": list(profile.seasonality)}
+
+
+def scan_archive(record: dict, profile_path: str, cache_root: str | None = None) -> dict:
+    """One independent archive; hashing is always performed, even on cache hits."""
+    profile = load_spatial_profile(Path(profile_path))
+    started = time.perf_counter()
+    hashed = None
+    identity = {"version": "native-ring-envelopes-v1", "row_policy": row_policy(profile),
+                "size_breaks": list(SIZE_BREAKS),
+                "reader_dependencies": dependency_identity(),
+                "census_code": hashlib.sha256(Path(census_module.__file__).read_bytes()
+                    + inspect.getsource(exclusion_reason_values).encode()
+                    + inspect.getsource(inspect_archive).encode()).hexdigest(),
+                "source": {k: record[k] for k in ("logical_name", "bytes", "sha256", "release")}}
+    cache = Path(cache_root) / (identity_digest(identity) + ".json") if cache_root else None
+    saved = None
+    if cache and cache.is_file():
+        try:
+            candidate = json.loads(cache.read_text())
+            if candidate["identity"] == identity and candidate["result_sha256"] == identity_digest(candidate["result"]):
+                saved = candidate["result"]
+        except (OSError, ValueError, KeyError):
+            pass
+    if saved is not None:
+        if sha256(Path(record['resolved_path'])) != record['sha256']:
+            raise ValueError(f"Source checksum changed: {record['logical_name']}")
+        hashed = time.perf_counter() - started
+        return {**saved, "reused": True, "hash_seconds": hashed,
+                "wall_seconds": time.perf_counter() - started}
+    checked = inspect_archive(record, deep=True)
+    if checked["status"] != "ready":
+        raise ValueError(f"Source failed verification: {checked}")
+    verified = time.perf_counter() - started
+    counts = [0] * (len(SIZE_BREAKS) + 1)
+    excluded = Counter()
+    scanned = 0
+    for layer in checked["layers"]:
+        layer_scanned = 0
+        for batch in iter_census_batches(record["resolved_path"], layer["name"], profile.geometry_batch_rows):
+            for row, wkb, envelope in batch:
+                scanned += 1
+                layer_scanned += 1
+                reason = exclusion_reason_values(row["id_no"], wkb, row["presence"], row["origin"], profile, seasonal=row["seasonal"])
+                if reason:
+                    excluded[reason] += 1
+                    continue
+                bounds = census_bounds(wkb, envelope)
+                if len(bounds) != 4 or not all(math.isfinite(v) for v in bounds):
+                    raise ValueError(f"Cannot census empty or non-finite geometry in {record['logical_name']}")
+                counts[_size_bin(max(0, bounds[2] - bounds[0]) * max(0, bounds[3] - bounds[1]))] += 1
+            emit(phase=f"Read {record['logical_name']}", completed=scanned, total=checked["features"], unit="archive polygons")
+        if layer_scanned != layer["features"]:
+            raise ValueError(f"Census row count changed in {record['logical_name']} · {layer['name']}")
+    result = {**identity["source"], "size_bin_counts": counts, "scanned": scanned,
+              "excluded": dict(excluded), "verification_seconds": verified,
+              "hash_seconds": hashed, "reused": False, "wall_seconds": time.perf_counter() - started}
+    if cache:
+        atomic_json(cache, {"identity": identity, "result": result, "result_sha256": identity_digest(result)})
+    return result
+
+
+def source_scan(config: dict) -> None:
+    """Bounded archive workers; publish a census only after all archives succeed.
+
+    The optional independent cache avoids repeated decompression/census, while
+    cold scans remain the default for throughput measurements.
+    """
+    root, output = Path(config["root"]), Path(config["output"])
+    profile = load_spatial_profile(Path(config["profile"]))
+    records = sorted(spatial_files(root, load_acquisition_manifest(root)), key=lambda r: r["logical_name"])
+    workers = min(config.get("scan_workers", 1), config.get("resources", {}).get("workers", 1))
+    cache = config.get("census_cache")
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            futures = [pool.submit(scan_archive, r, config["profile"], cache) for r in records]
+            archives = [future.result() for future in futures]
+    else:
+        archives = [scan_archive(r, config["profile"], cache) for r in records]
+    counts = [sum(a["size_bin_counts"][i] for a in archives) for i in range(len(SIZE_BREAKS) + 1)]
+    atomic_json(output / "population.json", {"row_policy": row_policy(profile), "size_breaks": list(SIZE_BREAKS),
+                                             "census_method": "native-ring-envelopes-v1", "scan_workers": workers,
+                                             "size_bin_counts": counts, "eligible_polygons": sum(counts), "archives": archives})
+
+
+def select_sample(sample: Path, root: Path, profile, max_per_bin: int | None) -> dict:
+    """Select on metadata only, retaining WKB in Parquet until a worker needs it."""
+    metadata = json.loads(sample.with_suffix(".json").read_text())
+    if metadata.get("selection", {}).get("size_breaks") != list(SIZE_BREAKS):
+        raise ValueError("Sample size bands differ from the original stratified benchmark")
+    if metadata.get("sha256") and metadata["sha256"] != sha256(sample):
+        raise ValueError("Benchmark sample checksum changed")
+    records = spatial_files(root, load_acquisition_manifest(root))
+    stored_identity = metadata.get("selection_identity")
+    if stored_identity and stored_identity != sample_identity(records, profile, metadata["rows"], metadata["selection"]["candidates_per_bin"]):
+        raise ValueError("Benchmark sample is stale: selection dependencies changed; rerun with --rebuild-sample")
+    columns = [name for name in pq.read_schema(sample).names if name != "geometry_wkb"]
+    rows = pq.read_table(sample, columns=columns).to_pylist()
+    identities = {record["logical_name"]: record["sha256"] for record in spatial_files(root, load_acquisition_manifest(root))}
+    keys = [(row["logical_name"], row["source_layer"], row["source_row"]) for row in rows]
+    if len(keys) != len(set(keys)) or len({row["sample_id"] for row in rows}) != len(rows):
+        raise ValueError("Benchmark fixture has duplicate polygon or sample identities")
+    for row in rows:
+        if identities.get(row["logical_name"]) != row["source_sha256"]:
+            raise ValueError("Benchmark sample is stale for the acquired sources; rerun with --rebuild-sample")
+        if row["size_bin"] != _size_bin(row["bbox_area_degrees2"]):
+            raise ValueError("Benchmark fixture contains an inconsistent size band")
+    forced = set()
+    if rows and metadata.get("selection", {}).get("forced_extremes"):
+        ordered = sorted(rows, key=lambda row: (row["bbox_area_degrees2"], row["selection_priority_hex"]))
+        forced = {ordered[0]["sample_id"], ordered[-1]["sample_id"]}
+    selected, excluded = [], Counter()
+    band_counts = Counter()
+    for row in sorted(rows, key=lambda row: (row["size_bin"], row["selection_priority_hex"])):
+        reason = exclusion_reason_values(row["iucn_sis_id"], b"metadata-only", row["presence"], row["origin"], profile, seasonal=row["seasonal"])
+        if reason:
+            excluded[reason] += 1
+            continue
+        extreme = row["sample_id"] in forced
+        if not extreme and max_per_bin and band_counts[row["size_bin"]] >= max_per_bin:
+            continue
+        selected.append({**row, "forced_extreme": extreme})
+        if not extreme:
+            band_counts[row["size_bin"]] += 1
+    if not selected:
+        raise ValueError("No benchmark polygons satisfy the current row policy")
+    warning = []
+    if metadata.get("row_policy") != row_policy(profile):
+        warning.append("The saved fixture was selected under an older or undocumented row policy. Current exclusions are applied, but newly eligible polygons are unrepresented. Estimates are provisional; use --rebuild-sample for current selection.")
+    return {"path": str(sample), "sha256": sha256(sample), "metadata_sha256": sha256(sample.with_suffix(".json")),
+            "original_rows": len(rows), "selected_rows": len(selected), "excluded_by_current_policy": dict(excluded),
+            "row_policy": row_policy(profile), "rows": selected, "warnings": warning}
 
 
 def main() -> None:

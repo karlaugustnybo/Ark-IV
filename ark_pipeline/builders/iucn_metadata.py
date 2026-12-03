@@ -313,7 +313,7 @@ def apply_iucn_metadata(connection, folder: Path, *, expected_release: str | Non
         )
         report["spatial_only_assessments_recovered"] = connection.execute("""SELECT count(*)
             FROM species s JOIN iucn_api_metadata m USING (gbif_accepted_id)
-            WHERE s.iucn_assessment_id IS NULL""").fetchone()[0]
+            WHERE s.iucn_assessment_id IS NULL""").fetchall()[0][0]
         connection.execute("""UPDATE species s SET
             iucn_assessment_id=m.iucn_assessment_id,
             species_name=CASE WHEN s.iucn_assessment_id IS NULL THEN m.species_name ELSE s.species_name END,

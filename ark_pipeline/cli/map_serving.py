@@ -18,7 +18,7 @@ import pyarrow.parquet as pq
 from ark_pipeline.runtime.progress import emit
 from ark_pipeline.runtime.provenance import atomic_json, code_fingerprint, identity_digest
 from ark_pipeline.spatial.boundaries import load_jurisdiction_index
-from backend.res7_tiles import REQUIRED_PARTITION_COLUMNS
+from backend.res7_tiles import REQUIRED_PARTITION_COLUMNS, parquet_columns
 
 CONTRACT = "dynamic-h3-v1"
 GLOBAL_TILE_DIR = Path(__file__).resolve().parents[2] / "data/global/tiles"
@@ -32,6 +32,7 @@ BOUNDARY_SETTINGS = {
 ENRICHMENT_SETTINGS = (
     'PHYLOGENETIC_GENERATION_PATH', 'DNA_GENERATION_PATH',
     'SPATIAL_ANALYSIS_GENERATION_PATH', 'MEMBERSHIP_GENERATION_PATH',
+    'GAP_METRICS_GENERATION_PATH',
 )
 
 
@@ -114,7 +115,10 @@ def prepare_map(args):
         generation = generation.with_name(generation.name + f"-{time.time_ns()}")
     generation.mkdir(parents=True)
     report = {"status": "building", "serving_contract": CONTRACT, "phases": {}}
-    watched = [Path(r["path"]) for r in prepared["files"].values()]
+    # Every prepared byte the build reads. `read_prepared` above already ran the
+    # semantic validation; after the build an unchanged identity here proves the
+    # same bytes, so it is not rerun.
+    watched = [args.prepared_inputs, *(Path(r["path"]) for r in prepared["files"].values())]
     watched += [Path(r["path"]) for part in prepared["parts"].values() for r in part.values()]
     watched += [Path(r["path"]) for r in boundaries.values()]
     watched += [Path(r["path"]) for r in prepared.get("exports", {}).values()]
@@ -172,7 +176,7 @@ def prepare_map(args):
         if exports:
             required = {"species.parquet", "species_systems.parquet", "cell_species_lists.parquet"}
             if not required <= exports.keys():
-                raise ValueError("Incomplete PostgreSQL export set")
+                raise ValueError("Incomplete serving export set")
             for name, record in exports.items():
                 if name == "species_passage_cells_res3.parquet":
                     continue  # The receipt-verified explicit supplement is authoritative.
@@ -209,7 +213,7 @@ def prepare_map(args):
         with duckdb.connect(str(build), read_only=True) as connection:
             connection.execute("SET threads=?", [args.threads])
             connection.execute("SET memory_limit=?", [args.memory_limit])
-            count = connection.execute("SELECT count(*) FROM h3_res3_agg_all").fetchone()[0]
+            count = connection.execute("SELECT count(*) FROM h3_res3_agg_all").fetchall()[0][0]
             names = ", ".join(f'"{name}"' for name in METRIC_COLUMNS)
             query = f"WITH metrics(h3_index, {names}) AS ({wide_aggregate_query(3)}) SELECT * FROM metrics ORDER BY h3_index"
             report["coarse"] = compile_queries(
@@ -240,7 +244,6 @@ def prepare_map(args):
         }
         atomic_json(generation / "serving.json", config)
         validate_config(generation / "serving.json")
-        read_prepared(args.prepared_inputs)
         if before != versions():
             raise ValueError("Prepared input changed during serving preparation")
         report["phases"]["validation_seconds"] = time.perf_counter() - phase
@@ -281,14 +284,14 @@ def validate_config(path: Path) -> dict:
         }
         if set(parts) != expected or not expected:
             raise ValueError(f"Incomplete serving coverage: {setting}")
+        required = (
+            REQUIRED_PARTITION_COLUMNS
+            if setting == "RES7_AGGREGATE_PARTS_DIR"
+            else {"h3_cell", "species_ids"}
+        )
+        columns = parquet_columns([str(part) for part in parts.values()])
         for part in parts.values():
-            columns = set(pq.ParquetFile(part).schema_arrow.names)
-            required = (
-                REQUIRED_PARTITION_COLUMNS
-                if setting == "RES7_AGGREGATE_PARTS_DIR"
-                else {"h3_cell", "species_ids"}
-            )
-            if not required <= columns:
+            if not required <= columns.get(str(part), set()):
                 raise ValueError(f"Invalid serving schema: {part}")
     for filename, expected_version in config.get("pinned_files", {}).items():
         stat = Path(filename).stat()
@@ -387,7 +390,7 @@ def global_preview_config(root: Path) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["start", "validate", "load"])
+    parser.add_argument("command", choices=["start", "validate"])
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--config", type=Path)
     source.add_argument("--preview-root", type=Path)
@@ -407,15 +410,6 @@ def main():
             config = validate_config(path)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    if args.command == "load":
-        import sys
-
-        if "EXPORT_DIR" not in config["environment"]:
-            parser.error("This serving bundle has no PostgreSQL exports")
-        return subprocess.call(
-            [sys.executable, "-m", "backend.load_postgres"],
-            env=serving_environment(config),
-        )
     if args.command == "start":
         return subprocess.call(["just", "serve"], env=serving_environment(config))
     print(json.dumps({"status": "passed", "coverage": config["coverage"]}))

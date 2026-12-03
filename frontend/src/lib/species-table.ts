@@ -8,7 +8,7 @@ export type SpeciesSortKey =
   | 'priority';
 
 export type SpeciesTableRow = {
-  gbif_accepted_id: string;
+  ark_id: number;
   iucn_sis_id?: string | null;
   iucn_assessment_id?: string | null;
   gbif_taxon_id?: string | null;

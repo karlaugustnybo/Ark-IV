@@ -52,7 +52,7 @@ class ReconcileStageTests(unittest.TestCase):
                     db.execute(
                         "SELECT iucn_assessment_id FROM read_parquet(?)",
                         [str(dimension / "species.parquet")],
-                    ).fetchone(),
+                    ).fetchall()[0],
                     ("10",),
                 )
             self.assertEqual(

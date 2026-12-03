@@ -8,18 +8,15 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
 
 from ark_pipeline.cli import taxonomy_review as review
 from ark_pipeline.cli.sources_acquire import (
-    Catalogue,
     Source,
     atomic_json,
-    file_record,
     load_catalogue,
+    sha256,
     validate_input_files,
 )
-from ark_pipeline.cli.sources_sync import check_upstream_releases
 
 
 def archive(path: Path, rows: list[tuple], *, col: bool):
@@ -134,7 +131,8 @@ class TaxonomyReviewTests(unittest.TestCase):
                 manifest["sources"][source] = {
                     "release": "fixture-pin",
                     "validation_status": "passed",
-                    "files": [file_record(root, filename, path)],
+                    "files": [{"logical_name": filename, "path": filename,
+                                "bytes": path.stat().st_size, "sha256": sha256(path)}],
                 }
             atomic_json(root / "acquisition/current.json", manifest)
             queue, output = root / "queue.json", root / "review.json"
@@ -177,40 +175,6 @@ class TaxonomyReviewTests(unittest.TestCase):
                     "missing column" in error
                     for error in validate_input_files(source, {path.name: path})
                 )
-            )
-
-    def test_version_checks_use_published_releases_and_numeric_ott_order(self):
-        catalogue = Catalogue(
-            {
-                name: Source(
-                    {
-                        "id": name,
-                        "release": version,
-                        "update_policy": "pinned",
-                        "release_check_url": "https://fixture.invalid",
-                    }
-                )
-                for name, version in [("col-xr", "2026-10-16-XR"), ("ott-taxonomy", "OTT-3.7.3")]
-            },
-            {},
-        )
-        col = json.dumps({"result": [{"origin": "xrelease", "sourceKey": 3,
-                                      "issued": "2026-10-16", "version": "2026-10-16 XR"}]})
-        ott = '<a href="ott3.7/">base</a><a href="ott3.7.3/">patch</a><a href="ott3.8draft1/">draft</a>'
-        with patch("ark_pipeline.cli.sources_sync.read_release_page", side_effect=[col, ott]):
-            self.assertEqual(
-                [r.status for r in check_upstream_releases(catalogue)], ["current", "current"]
-            )
-        with patch(
-            "ark_pipeline.cli.sources_sync.read_release_page",
-            side_effect=[col, ott + '<a href="ott3.10/">new</a>'],
-        ):
-            result = check_upstream_releases(catalogue)
-            self.assertEqual(result[1].status, "update-available")
-            self.assertEqual(result[1].release, "OTT-3.10")
-        with patch("ark_pipeline.cli.sources_sync.read_release_page", return_value="maintenance"):
-            self.assertTrue(
-                all(row.status == "check-failed" for row in check_upstream_releases(catalogue))
             )
 
 

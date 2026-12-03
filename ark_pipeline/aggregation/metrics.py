@@ -123,7 +123,7 @@ def species_metric_lookup(
         for system, system_predicate in SYSTEM_PREDICATES.items()
         for metric, metric_predicate in METRICS.items()
     )
-    lookup = connection.execute(f"""
+    lookup = connection.sql(f"""
         SELECT try_cast(gbif_accepted_id AS BIGINT) AS species_id, {expressions}
         FROM species
         WHERE cast(try_cast(gbif_accepted_id AS BIGINT) AS VARCHAR) = gbif_accepted_id

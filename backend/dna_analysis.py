@@ -17,7 +17,7 @@ from litestar.params import FromQuery
 
 from ark_pipeline.builders.dna import calculate, code_identity
 from ark_pipeline.dna_evidence import DnaRule
-from backend.coverage_profiles import RequestSettings
+from backend.coverage_profiles import ProfileId, RequestSettings
 from backend.spatial_analysis import InvalidAnalyticalGeneration, checked_artifact, checked_outputs
 
 
@@ -102,7 +102,7 @@ async def dna_evidence_scenario(
     rule: FromQuery[Literal['website', 'any-assembly', 'taxon-quality-proxy']] = 'website',
     min_busco: FromQuery[float] = 90, page: FromQuery[int] = 1, per_page: FromQuery[int] = 50,
     species_id: FromQuery[str | None] = None, expected_scenario: FromQuery[str | None] = None,
-    coverage_profile: FromQuery[Literal['resident', 'with-passage']] = 'resident',
+    coverage_profile: FromQuery[ProfileId] = 'resident',
 ) -> DnaPage:
     try:
         return await asyncio.to_thread(dna_page, rule, min_busco, page, per_page, species_id, expected_scenario)

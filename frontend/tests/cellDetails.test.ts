@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compile } from 'svelte/compiler';
 
-test('open cell rows react to sorting, weight changes and weight reset', () => {
+test('open cell rows react to sorting, weights, reset and the gap score', () => {
   const source = readFileSync(
     new URL('../src/lib/components/CellDetails.svelte', import.meta.url),
     'utf8'
@@ -38,11 +38,13 @@ import ${resolve('svelte/internal/flags/legacy')};
 import * as $ from ${resolve('svelte/internal/client')};
 import { flushSync, tick, onDestroy } from ${JSON.stringify(new URL('src/index-client.js', import.meta.resolve('svelte/package.json')).href)};
 import { writable, get } from ${resolve('svelte/store')};
-import { weights, resetWeights } from ${JSON.stringify(new URL('../src/lib/stores/weights.ts', import.meta.url).href)};
+import { weights, resetWeights, mapScore, gapLayerAvailable, rangeRarity } from ${JSON.stringify(new URL('../src/lib/stores/weights.ts', import.meta.url).href)};
 import { dnaStatus } from ${JSON.stringify(new URL('../src/lib/species-table.ts', import.meta.url).href)};
 const cellDetails = writable({resolution:3, species:[
-  {species_name:'Synthetic Zeta', family:'Synthetic', redlist_category:'Critically Endangered', dna_level:'Missing Family'},
-  {species_name:'Synthetic Alpha', family:'Synthetic', redlist_category:'Endangered', dna_level:'Missing Species'}
+  {species_name:'Synthetic Zeta', family:'Synthetic', redlist_category:'Critically Endangered', dna_level:'Missing Family',
+   gap_contribution_myr:1.5, range_cells:10, range_point_only:false},
+  {species_name:'Synthetic Alpha', family:'Synthetic', redlist_category:'Endangered', dna_level:'Missing Species',
+   gap_contribution_myr:2.5, range_cells:4, range_point_only:true}
 ]});
 const selectedH3 = writable(null), selectedH3Resolution = writable(3);
 const resolution = writable(3), habitatSystem = writable(''), cellLoading = writable(false);
@@ -99,8 +101,22 @@ try {
   ]);
   cell.changeSort('priority'); flushSync();
   assert.equal(cell.rows()[0][0], 'Synthetic Zeta');
+  // With the gap layer served, rows rank by their term in the map's colour,
+  // and range rarity leaves point-only ranges unscored and last.
+  gapLayerAvailable.set(true); flushSync();
+  assert.equal(get(mapScore), 'gap');
+  assert.deepEqual(cell.rows(), [
+    ['Synthetic Alpha',2.5,'Missing Species'],['Synthetic Zeta',1.5,'Missing Family']
+  ]);
+  rangeRarity.set(true); flushSync();
+  assert.deepEqual(cell.rows(), [
+    ['Synthetic Zeta',0.15,'Missing Family'],['Synthetic Alpha',null,'Missing Species']
+  ]);
+  cell.changeSort('priority'); flushSync();
+  assert.equal(cell.rows()[1][0], 'Synthetic Alpha');
+  gapLayerAvailable.set(false); rangeRarity.set(false); flushSync();
   assert.equal(requests,0);
-  console.log('PASS compiled cell effects: sort/reverse, scores/DNA labels, weights/reset, no fetch/filter');
+  console.log('PASS compiled cell effects: sort/reverse, scores/DNA labels, weights/reset, gap score, no fetch/filter');
 } finally {
   disposeTable(); dispose(); cell.cleanup(); resetWeights();
 }

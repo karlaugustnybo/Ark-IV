@@ -86,8 +86,8 @@ flowchart TD
     A[Versioned source inventories and authorized files] --> B[Acquisition manifest and checksums]
     B --> C[Polygon, point, relation and basin schema checks]
     B --> D[IUCN to GoaT crosswalk]
-    C --> E[Row selection and source-specific H3 pairs]
-    E --> F[Exact duplicate removal and fine species lists]
+    C --> E[Row selection and per-row H3 covers]
+    E --> F[Incidence matrix and fine species lists]
     F --> G[Distinct coarse parent membership]
     D --> H[Species traits and ecological systems]
     G --> H
@@ -102,32 +102,31 @@ flowchart TD
     F --> M[Fine selected-cell species lists]
     L --> N[Map application]
     M --> N
-    I --> O[Explicit PostgreSQL load]
-    O --> N
+    I --> N
 ```
 
 The arrows show dependencies, not a promise that all branches run concurrently.
-`just data-build` coordinates acquisition, crosswalk refresh, pairs, lists,
-metadata, metrics and tiles. `just data-update` first updates due sources.
+`just data-build` runs one production graph: crosswalk refresh, covers, the
+incidence matrix, lists, metadata, metrics and tiles, from the selected source versions. `just data-update` first
+acquires stale sources.
 When a `screened-crosswalk` source is registered, crosswalk refresh selects that
 immutable screened generation instead of rerunning the older matching-only
 workflow. Every contributing source must retain the recorded release and content
 hashes. A changed input stops the build for re-screening; it never silently
 falls back to a less thoroughly screened join. The generation is adopted by
 metadata, DNA analysis and subsequent serving builders during the rebuild.
-Registration alone does not change existing map tiles or the live database.
-`just data-prepare` continues from generated pairs; `just data-tiles` continues
-from recorded prepared inputs. PostgreSQL setup/loading and starting the app
-remain separate. See [the operational workflow](docs/pipeline/01_data_pipeline.md)
+Registration alone does not change existing map tiles or serving exports.
+`just data-prepare` reruns the graph and reuses every stage whose key is
+unchanged; `just data-tiles` continues from recorded prepared inputs. Starting the app remains separate. See [the operational workflow](docs/pipeline/01_data_pipeline.md)
 and [the code map](ark_pipeline/README.md).
 
 | Stage | Main implementation | Principal evidence/output |
 | --- | --- | --- |
-| Acquire and register sources | `cli/sources_acquire.py`, `cli/sources_sync.py` | Immutable source records, active acquisition manifest, checksums |
-| Census and source diagnosis | `spatial/census.py`, `cli/spatial_pairs.py`, `cli/benchmark_pipeline.py` | Polygon schema/CRS/census plus point, relationship and HydroBASINS checks |
+| Acquire and register sources | `sources/`, `cli/sources.py` | Retained source versions, source index, selected-version manifest, checksums |
+| Census and source diagnosis | `spatial/census.py`, `cli/spatial_sources.py`, `cli/benchmark_sample.py` | Polygon schema/CRS/census plus point, relationship and HydroBASINS checks |
 | Taxonomy matching | `cli/crosswalk_match.py`, `cli/crosswalk_refresh.py` | Crosswalk, unresolved candidates, source summary, receipt |
-| Spatial coverage | `spatial/coverage.py`, `cli/spatial_pairs.py` | Polygon/basin any-touch pairs, point-containing cells, audits and receipts |
-| Deduplication and lists | `aggregation/pairs.py`, `aggregation/species_lists.py` | Fine base-cell partitions, coarse lists, reconciliation |
+| Spatial coverage | `spatial/coverage.py`, `covers/rows.py`, `covers/build.py` | Per-concept polygon/basin any-touch covers, point-containing cells, row audits and exclusions |
+| Incidence matrix and lists | `covers/assemble.py`, `matrix/`, `matrix/lists.py` | Species × cell matrix `A` with route bits, resolution 3, exported fine/coarse lists |
 | Species traits | `builders/species_metadata.py` | `species.parquet`, `species_systems.parquet`, build report |
 | Coarse serving | `builders/source_database.py`, `builders/coarse_cache.py` | Validated source database, coarse metrics, inverse species coverage, Arrow |
 | Fine serving metrics | `aggregation/metrics.py`, `builders/fine_metrics.py` | Metric partitions and dependency receipts |
@@ -154,7 +153,8 @@ with release-specific inventories alongside it. “Required for acquisition” a
 | GoaT | Taxonomy-linked sequencing/project/assembly attributes | Missing evidence, inferred values, and project progress require distinct interpretation |
 | NCBI Taxonomy | Scientific names, synonyms, lineage, merged/deleted IDs | Taxonomic concepts can differ from IUCN concepts |
 | GBIF Backbone | Serving hotlinks and a separate legacy name-concept comparison | Legacy GBIF IDs remain distinct from COL XR IDs |
-| COL XR | Name-concept screening for the selected crosswalk | Conflict withholds transfer; agreement does not prove identifier identity |
+| GBIF occurrences (1 November 2026 snapshot, birds excluded) | The GBIF-only and combined map views (§8) | Records count at their stated cell, unbuffered; sampling effort is uneven and not corrected |
+| COL XR | Name-concept screening for the selected crosswalk, and synonym links for GBIF occurrence mapping | Conflict withholds transfer; agreement does not prove identifier identity |
 | OTT and dated tree | Separate taxonomy/tree identity evidence | Unique tip lookup does not grant genomic-transfer permission |
 | Optional EDGE table | Group label joined through IUCN ID | Neither an EDGE score nor a required pipeline input |
 | Natural Earth, Marine Regions EEZ, geoBoundaries, RESOLVE | Boundary context and filtering | Provider versions, territorial conventions, simplification, and missing countries affect scope |
@@ -207,11 +207,40 @@ assessments; GoaT/NCBI and GBIF IDs identify their own taxonomic records. Many
 IUCN species mapping to one NCBI concept must not merge their ranges or Red List
 categories. Spatial pairs and list packs explicitly use IUCN IDs.
 
-The serving schema still uses the legacy name `gbif_accepted_id` for an IUCN
+Serving exports still use the legacy name `gbif_accepted_id` for an IUCN
 SIS-valued key. This is a compatibility alias, not evidence of a GBIF match.
-Actual external links must use `gbif_taxon_id`, `goat_taxon_id`,
-`iucn_sis_id`, and `iucn_assessment_id` as appropriate. The alias is remaining
-technical debt against the [pipeline requirements](docs/reference/data_pipeline_change_requirements.md).
+The API no longer exposes it: species are named by ARK ID (below). Actual
+external links must use `gbif_taxon_id`, `goat_taxon_id`, `iucn_sis_id`, and
+`iucn_assessment_id` as appropriate. The export column is remaining technical
+debt against the [pipeline requirements](docs/reference/data_pipeline_change_requirements.md).
+
+### ARK species IDs (pipeline redesign step 4)
+
+`ark_pipeline/concepts.py` keeps a registry of ARK species IDs, one per species
+concept. The first registered IUCN release mints them one-to-one with SIS IDs,
+in numeric SIS order. A name or authority change keeps the ID. A split or lump
+is a reviewed `taxonomy_change` decision: it retires every concept on its
+`from` side and gives every SIS ID on its `to` side a new ARK ID with a lineage
+link to each parent. This holds even when IUCN keeps the parent's SIS ID for one
+daughter, because the daughter is a narrower concept. IDs are never reused. A
+decision waits until the release carries all its daughters, and a SIS ID absent
+from a release keeps its active concept until a decision retires it. Both are
+reported per release.
+
+The crosswalk is also written as edges from ARK IDs to NCBI taxon IDs:
+`equal` (one IUCN taxon per NCBI taxon), `lumped` (several IUCN taxa share one
+NCBI taxon) and `unresolved` (a review candidate). Transfer is allowed exactly
+where the crosswalk marks a link safe, and only across `equal` edges; the build
+raises otherwise.
+
+The API identifies species by ARK ID. Matrix files and serving exports keep SIS
+IDs; the serving store relabels species from a registry snapshot
+(`CONCEPT_REGISTRY_PATH`) when it loads a generation and refuses to start if a
+served species has no active concept. Keep the registry snapshot that each
+served release was loaded with: after a split or lump retires a concept, an
+older generation no longer resolves against the updated registry. Analysis
+endpoints still take SIS IDs.
+Match probabilities are not stored.
 
 ### Matching procedure
 
@@ -341,7 +370,7 @@ for a recent assessment of every species.
 
 ## 5. Spatial row selection
 
-The default is [iucn-richness-any-touch-v3](config/spatial_semantics_iucn_richness_v3.toml).
+The default is [iucn-richness-any-touch-v3](config/profiles/richness-v3.toml).
 
 Coverage has two explicit modes, selected by `algorithm.coverage_mode` in the
 spatial profile. **Correct** is the default, including for existing profiles
@@ -349,7 +378,7 @@ without this field. It checks exact edge and corner contacts against the accepte
 geometry. **Fast** uses native H3 overlap without that additional check and may
 omit cells that touch only an edge or vertex. It is an approximation to the same
 any-touch rule, not a different biological occupancy definition. The opt-in
-[fast v3 profile](config/spatial_semantics_iucn_richness_v3_fast.toml) keeps the
+[fast v3 profile](config/profiles/richness-v3-fast.toml) keeps the
 same row policy, geometry preparation and simplification budget. Both modes
 retain the polar and antimeridian geometry fixes. Point-containing-cell coverage
 is unchanged; polygon and HydroBASINS coverage use the selected mode.
@@ -376,7 +405,7 @@ marine/coastline handling. Matching attribute codes does not make Ark's maps
 numerically equivalent to those products. IUCN also distinguishes raw range
 maps from habitat-refined maps. [IUCN richness methodology](https://nrl.iucnredlist.org/resources/sr-rwr-archive).
 
-The alternative [v2 profile](config/spatial_semantics_any_touch_v2.toml) accepts
+The alternative [v2 profile](config/profiles/any-touch-v2.toml) accepts
 Presence 1 and Origin 1 or 2 without a seasonality restriction and without
 decision simplification. It narrows the mapped-range selection but still does
 not establish confirmed occupancy. Choosing v2 also changes row eligibility;
@@ -408,6 +437,13 @@ H3 boundary APIs that return latitude/longitude are explicitly reordered.
 The present preparation does not infer an unknown CRS or silently reproject it.
 Shapely validity, clipping and area computations here operate in a planar
 longitude/latitude representation; they are not ellipsoidal area measurements.
+Coverage reads a polygon edge as a straight line in longitude and latitude,
+while H3 cell edges are great-circle arcs. A census of the 112,218 eligible
+IUCN polygons found that the two readings differ by at most 100 m for 87% of
+species. In seeded samples, the geodesic reading changed 0.018% of cells for
+polygons deviating 100 m–1 km and 0.065% for 1–10 km. The 415 species with a
+deviation of 10 km or more are not yet measured. The planar reading remains
+the definition (roadmap: planar versus geodesic edge semantics).
 
 The census reads native GDAL envelopes and streams attributes joined by source
 FID. It disables ring organization only while reading envelopes and restores
@@ -444,7 +480,7 @@ For every referenced region/level, the
 pipeline scans only the small DBF identifier/FID columns, then asks GDAL for the
 WKB of referenced FIDs. Each referenced HydroBASINS v1c polygon is covered once
 with the same any-touch polygon kernel and cached as `(hybas_id, H3 cell)`.
-Species pairs are produced by a native DuckDB join to that reusable basin index.
+A basin relationship's cover is the cached cell set of its basin.
 Requested IDs are reconciled before H3 filling; duplicate requested IDs in a
 selected source layer fail. Missing referenced IDs fail by default. A profile
 may explicitly set `hydrobasin_coverage.missing_geometry_policy` to
@@ -454,12 +490,11 @@ species counts, referenced/covered/missing basin counts, and an explicit partial
 coverage status. Missing geometry is unresolved coverage, never absence evidence.
 The receipt binds the profile, source inventories, requested IDs, output schemas
 and hashes; partial receipts additionally bind relationship-table hashes.
-The read-only `sources_check_hydrobasins` CLI reports exact-ID and nonempty
-polygon coverage with distinct basin/species denominators using the same lake-first
-exact-ID selection. Standard-only inventory counts remain separate diagnostics;
-a present but unusable lake row is unresolved even when standard has a polygon.
-The checker does not perform
-H3 filling or establish biological accuracy. Its reports remain local.
+Basin selection is lake-first by exact ID; a present but unusable lake row is
+unresolved even when the standard layer has a polygon. Selection happens
+before any H3 filling, so a strict build stops on a missing or unusable basin
+before covering anything. `just spatial-doctor` inspects the sources without
+filling; neither establishes biological accuracy, and reports remain local.
 
 ### Repair policy
 
@@ -683,16 +718,17 @@ Limitations:
 - Run with `python -m ark_pipeline.cli.spatial_rule_sensitivity`. Per-polygon
   outputs are IUCN-derived and remain private.
 
-## 8. Pair reduction and coarse aggregation
+## 8. Matrix assembly and coarse aggregation
 
 Every source type reaches the same two-column contract: `uint64` H3 index and
-IUCN SIS ID. A point supplies one raw pair; a selected range supplies its covered
-cells; a basin relationship joins a species to the cached cells of that basin.
-Raw archive outputs can repeat a pair across rows and evidence types.
-Reduction partitions by H3 base cell, uses DuckDB's spillable numeric sort, and
-removes adjacent duplicate pairs with Arrow/NumPy, including across batch
-boundaries. One unfinished cell is carried forward so a list is never cut into
-separate output records by a reader batch boundary.
+IUCN SIS ID. A point supplies one cell; a selected range supplies its covered cells; a
+basin relationship supplies the cached cells of that basin. Each selected row's
+cover is stored once, keyed by its geometry and coverage rule. Covers can repeat
+a (cell, species) pair across rows and evidence types. Assembly spills entries
+by work unit (one resolution-2 parent), sorts each unit separately and removes
+exact duplicates, giving the sparse cell × species incidence matrix `A`. A cell
+lies inside one work unit, so no list is split across units and no global sort
+is needed.
 
 The fine relation is a set. Reconciliation requires:
 
@@ -724,9 +760,42 @@ means “at least one included fine cell has this parent,” not “the species
 occupies the whole coarse polygon.” [H3 hierarchy](https://h3geo.org/docs/highlights/indexing/).
 
 Outputs are `(h3_cell UBIGINT, species_ids BIGINT[])`, partitioned by base cell
-at resolution 7 with one coarse list product. The normal workflow avoids
-materializing a separate globally deduplicated flat pair file. Diagnostic
-finalization retains that alternative route.
+at resolution 7 with one coarse list product. No globally deduplicated flat pair
+file is materialized.
+
+### Occurrence membership views
+
+GBIF records form a separate presence matrix `G` over `A`'s species dimension;
+`A` is never edited. The map's source toggle serves three datasets built by the
+same stages: IUCN ranges (`A`), GBIF records, and their union.
+
+```text
+gbif(c, s)     = G has a filtered record of s in c, and none of them is introduced
+combined(c, s) = A(c, s) OR gbif(c, s)
+```
+
+"Introduced" covers records GBIF marks introduced, invasive, naturalised or
+managed, since IUCN ranges default to native origin. A record counts at its
+stated resolution-7 cell with no buffer. A GBIF species key links to one IUCN
+species by either rule, recorded per row:
+
+- `exact-binomial`: GBIF's accepted species name equals an IUCN species' genus
+  and epithet in the same kingdom.
+- `col-synonym`: for a key the exact rule left unmapped, an IUCN species name
+  is a species-rank synonym in COL XR 2026-10-16 (plain, homotypic or
+  heterotypic; never ambiguous, pro parte or misapplied) whose accepted usage
+  is that key. GBIF has interpreted records against COL XR since 2025, so the
+  snapshot's keys are COL XR taxon IDs (`6WR99` is *Rana temporaria* in both).
+  The legacy 2023 GBIF Backbone's integer IDs are a different namespace and
+  are never joined to them. A key absent from the pinned COL release gets no
+  synonym link.
+
+A synonym link is kept only when the key reaches one IUCN species and that
+species is reached by one key, so lumps and splits stay unmapped. Unmatched and
+ambiguous names, and records of IUCN species without a range (`no-range`), are
+reported with record counts in `g/unresolved.parquet`; their evidence is not
+transferred. Species without an IUCN range therefore never appear in either
+GBIF view.
 
 ## 9. Species metadata and ecological systems
 
@@ -808,6 +877,46 @@ crosswalk link. Missing accepted TaxID or missing GoaT trait row sets
 `goat_data_deficient`. This flag means insufficient linked GoaT information;
 it is different from IUCN's **Data Deficient** threat category.
 
+### Evidence states
+
+A `false` in `has_dna_species_level`, `genus_has_dna`, `family_has_dna` or
+`has_ebp_criteria_evidence` mixes "checked and absent" with "could not be
+checked". Each field therefore has a companion `<field>_state` (`true`,
+`false`, `unknown` or `withheld`) and `<field>_reason`. The booleans and every
+transfer are unchanged; the boolean is true exactly when the state is `true`.
+
+| State | Reasons | Meaning |
+| --- | --- | --- |
+| `false` | `no_qualifying_record`, `no_qualifying_relative` | The linked GoaT record or verified relatives were read and do not qualify |
+| `unknown` | `no_source_record`, `ambiguous_match`, `unresolved_identity`, `unresolved_lineage` | No readable record: no NCBI link or GoaT row, an unresolved review candidate, no IUCN identity (placeholder IDs), or a genus/family that is not a verified GoaT rank |
+| `withheld` | `unsafe_identity` | A link exists but is not safe for automatic transfer (for example one NCBI taxon for several IUCN taxa) |
+
+**A species' own evidence represents its genus and family.** Lineage flags
+are seeded from `covered_lineages`, which holds only genus and family names
+that resolve to one verified NCBI rank. A sequenced species whose lineage names
+do not resolve (a homonym, or a genus missing from NCBI) used to keep
+`genus_has_dna` or `family_has_dna` false while `has_dna_species_level` was
+true, so the DNA buckets, which test family before species, called it
+unsampled. A qualifying assembly is direct evidence that its own genus and
+family are represented, whatever the name lookup can verify, so the species
+build now sets both flags (and their states) true for such a species. Relatives
+still receive transferred representation only through verified ranks. In the
+2026-11-12 build this moves 118 sequenced species out of the missing buckets
+(11 from missing family, 107 from missing genus). The serving store applies
+the same precedence to older species exports, so the table, filters and cell
+panel agree now. The aggregate DNA predicates share it too, so the next
+aggregate rebuild counts them as sampled even from an older species export;
+until then the served coarse tooltips and colours still use the old counts
+(e.g. 745 versus 741 missing-genus species in one Gulf of Guinea cell).
+
+`not_assessed`, `no_tree_tip`, `missing_geometry`, `source_conflict` and
+`licence_restricted` are reserved in `ark_pipeline/evidence_states.py` for
+later fields. The species build checks every row's state, reason and boolean for
+consistency and writes per-state, per-reason counts to its report. The state
+columns are in the build's `species.parquet` and source database; the served
+species export and the API do not carry them yet, and coarse cells do not count
+states yet. Both wait for a view that uses them.
+
 ### Findings requiring a revised biological specification
 
 **Extinction is separate from DNA evidence.** Extinct and
@@ -855,11 +964,14 @@ of those reduces sampling priority is a biological/project-management choice.
 
 ## 11. Priority scores and their interpretation
 
-The map and its selected-cell species list use the product of a Red List
-category weight and a DNA-representation weight. The main species table defaults
-to expected unsequenced history lost, including withheld species at their upper
-bounds, and offers the original DNA buckets as an alternative (described below).
-The API retains `score=buckets` as its default when no score mode is requested.
+The phylogenetic gap is the default score everywhere: the map, its
+selected-cell species list, the species table and the API
+(`score=expected-loss-share` when no score mode is requested) all rank expected
+unsequenced history lost with fair-share upper bounds, so a species' table value
+is its term in the cell colour. The table's "Sequencing gain" option ranks the
+marginal upper bound instead (below). A map served without a gap layer falls
+back to the bucket score. The original DNA buckets remain available as "Custom weights", the
+product of a Red List category weight and a DNA-representation weight.
 The bucket cell score is the sum over distinct species in the selected system:
 
 ```text
@@ -885,7 +997,8 @@ normalized_priority(c) = cell_priority(c) / richness(c), when richness(c) > 0
 | Higher lineage represented, species unrepresented | 2 |
 | Remaining sampled/represented case | 0 |
 
-GoaT-data-deficient status takes precedence over family/genus flags. In the
+GoaT-data-deficient status takes precedence over family/genus flags, and a
+species with its own qualifying evidence is sampled (§10). In the
 aggregate SQL, `IS DISTINCT FROM false` gives some nullable inputs a different
 meaning from explicit false; canonical metadata normally supplies booleans.
 Tests compare the native reducer with the SQL predicates, including null cases.
@@ -939,9 +1052,7 @@ EDGE2, which would count threat twice. Species without a safe tree or genomic
 identity, and gaps flagged as baseline-incomplete upper bounds, remain unscored
 in stored-gap-only mode (`score=expected-loss`) and sort after scored species
 rather than being treated as zero. These fixed extinction probabilities are
-independent of the adjustable bucket weights. Map colours and selected-cell
-species priorities still use the bucket score, because cells serve only bucket
-joint counts.
+independent of the adjustable bucket weights.
 
 Withholding is conservative: in the 25 October generation 41% of the 115,408
 mapped species had no usable scored gap (30,395 unsafe genomic identity, 12,416
@@ -962,10 +1073,30 @@ species below branch `b` (extinct species claim no share). Both assume a withhel
 species is unsequenced unless it is itself represented, so they can only
 overstate its gap. The table
 mode `expected-loss-upper` ranks by `extinction_probability × gap_upper_myr`
-and answers "what does sequencing only this species gain?". It is the table
-default ("Include withheld species"); bounded values are shown with ≤, and
-switching it off restores stored gaps only. Species without a tree placement
-still have no bound and stay unscored.
+and answers "what does sequencing only this species gain?". It is the table's
+"Sequencing gain" option, with "Include withheld species" on; bounded values
+are shown with ≤, and switching that off restores stored gaps only
+(`expected-loss`). Species without a tree placement still have no bound and
+stay unscored.
+
+The table default is `expected-loss-share`, `extinction_probability ×
+gap_share_upper_myr`, not the marginal bound. Ranked by marginal bounds, an
+uncovered clade floods the first page: in the 12 November production generation
+361 species tie at exactly 455.7 Myr (one stem claimed in full by each sister,
+fair share 22.8 Myr on average), and 71 of the top 100 marginal bounds belong
+to withheld species, mostly gastropods and brown algae. Fair shares keep
+withheld species at an upper bound but stop a shared stem from being counted
+once per sister, and they make the table rank the same quantity the map sums.
+
+Most withheld identities are not ambiguous links. Of the 50,434 species
+withheld for an unsafe genomic identity in that generation, 49,937 have no NCBI
+taxon at all and 497 have a link that is unsafe to transfer. NCBI Taxonomy
+lists mostly names with sequence records, so a missing taxon is weak evidence
+of no sequence data, but a synonym the crosswalk did not resolve can hide
+existing data. The API therefore reports the first group as `no_ncbi_taxon`
+and keeps `unsafe_genomic_identity` for ambiguous links, read from the
+generation's own species input; both keep their upper bounds and neither is
+scored as sequenced.
 
 Marginal gaps are not additive. Sister species share their uncovered stem, so
 summing them counts that stem once per sister: on the local generation the
@@ -978,16 +1109,38 @@ one sister of three recovers the whole shared stem, not a third of it. Joint gai
 for a set of species requires the branch union itself (see the roadmap's
 portfolio mode). The optional opportunity aggregation sums fair shares per cell
 and Red List category at resolutions 3 and 7, with a count of member species
-that have no share; these sums are not yet served on the map.
+that have no share.
+
+The map's default score is this expected loss, summed with fair shares:
+
+```text
+gap(c, y)    = Σ_s A[c,s] · in_y(s) · p(category_s) · gap_share_upper_myr(s)
+gap_rr(c, y) = Σ_s A[c,s] · in_y(s) · p(category_s) · gap_share_upper_myr(s) / N_s
+```
+
+`y` is the selected ecological system, `p` the EDGE2 probability and `N_s` the
+range-rarity count below. The `gap_metrics` stage writes both per system at
+resolution 7 and, over the species union of child cells, at resolution 3. The
+backend serves them beside the count metrics, and "Custom weights" switches the
+map back to bucket weights. Species without a fair share add nothing: a low
+cell can reflect missing tree evidence as well as a small gap. Range rarity
+leaves out point-only species. Under a boundary filter the colour domain falls
+back to the global gap domain until rendered cells give an exact one.
+
+A cell's species list ranks by the same terms: each row's priority is
+`p(category_s) · gap_share_upper_myr(s)` (÷ `N_s` under range rarity), served
+as `gap_contribution_myr`, so the rows of a cell sum to its colour and the top
+rows are the species that drive it. Under "Custom weights" the list returns to
+threat × DNA bucket weights. The species table keeps its per-species gap
+scores (above), which rank species, not their share of a place.
 
 The serving description assumes the `rooted-gap-bounds-v2` phylogenetic rebuild
-and PostgreSQL reload are complete, including the new `gap_upper_myr` values.
-The loader and optional analytical backend reject stale generation receipts.
+is complete, including the new `gap_upper_myr` values.
+The serving store and optional analytical backend reject stale generation receipts.
 Existing scored rows can fall back to their stored gap in upper-bound mode;
-unavailable bounds remain null. A fair-share map layer additionally needs bundle
-delivery, controls and validation of the new per-cell category sums.
+unavailable bounds remain null.
 
-The species table can optionally weight any score mode by range rarity:
+The map and the species table can optionally weight the score by range rarity:
 
 ```text
 range_weighted(s) = score(s) / N_s
@@ -1009,15 +1162,10 @@ unknown, and generations without retained support have no flag. Point-only
 species stay unscored by default (`include_point_only=false`); species with an
 unknown flag are scored.
 
-Map colours are unchanged. For a later range-rarity map, the spatial analysis
-stage writes per-cell sums of `1/N_s` by system and threat/DNA bucket
-(`rarity_sums_res7`/`res3`), split into `rarity` and `point_only_rarity`. With
-editable weights, a cell's value is `Σ w_threat × w_dna × rarity` over the 30
-buckets, adding `point_only_rarity` when point-only species are included. Each
-scored species contributes one unit in total at each resolution; coarse cells
-sum their fine contributions rather than counting distinct species. These are
-analytical outputs; the served Arrow snapshot, fine aggregates and PMTiles do
-not carry them yet.
+On the map, range rarity applies to the gap score only (`gap_rr` above). For
+bucket weights, the spatial analysis stage also writes per-cell sums of `1/N_s`
+by system and threat/DNA bucket (`rarity_sums_res7`/`res3`), split into `rarity`
+and `point_only_rarity`; these are analytical outputs and are not served.
 
 Before recommending real sampling locations, compare rankings across defensible
 weight sets and DNA definitions, assess taxonomic coverage effects, and evaluate
@@ -1061,14 +1209,18 @@ geometry-level validation/product.
 
 ## 13. Serving, tiles, and colour normalization
 
-PostgreSQL holds species metadata, coarse lists, inverse species-to-coarse-cell
-coverage, boundary memberships, and app statistics. Fine metrics and selected-
-cell species lists remain separate partitioned Parquet products. The legacy
-expanded `cell_species` relation supports small/compatibility builds; global
-builds avoid expanding tens of billions of relationships into PostgreSQL.
+The API loads species metadata, coarse lists, inverse species-to-coarse-cell
+coverage and boundary memberships from the Parquet serving exports into an
+in-process DuckDB store at startup, and computes app statistics from them. No
+separate database load exists, so the served relations are exactly the
+validated exports. Fine metrics and selected-cell species lists remain separate
+partitioned Parquet products. Search reproduces the previous accent-insensitive,
+trigram-similarity (threshold 0.3) fallback; the PostgreSQL-to-DuckDB move was
+checked for identical responses on 25 benchmark requests (see
+[redesign §10](docs/pipeline/redesign.md#10-serving)).
 
-`GLOBAL_SERVING_CONFIG` selects a validated bundle for `just start` / `just dev`
-and database loading. Its database, map artifacts and optional DNA, phylogenetic,
+`GLOBAL_SERVING_CONFIG` selects a validated bundle for `just start` / `just dev`.
+Its serving exports, map artifacts and optional DNA, phylogenetic,
 spatial and membership generations must describe the same snapshot. Startup
 clears inherited analysis selections before applying the bundle's explicit
 environment; changing configuration requires restarting an existing server.
@@ -1216,6 +1368,16 @@ tables. Bounded batches and queues do not make memory constant with respect to
 one enormous geometry. DuckDB spill, scratch storage, retained generations, and
 writer buffers must also be included in resource planning.
 
+The matrix stages also take a memory budget (`--stage-memory`, for example
+`3GB`). Each work unit has an estimated peak (a worker baseline plus measured
+bytes per entry of its largest work unit), and the scheduler starts a unit only
+while the estimates of the units in flight fit the budget, so `--workers` is a
+ceiling that large base cells lower. Results still return in task order, so
+outputs do not depend on the budget. The estimates are physical footprints
+(macOS `phys_footprint`), not RSS, which understates memory once pages are
+compressed: base cell 69, whose largest unit holds 22 million entries, peaks
+at 1.3 GB to assemble and 1.4 GB to score.
+
 ## 16. Provenance, interruption, and publication
 
 Managed stages record source checksums, profile identity, relevant code and
@@ -1224,17 +1386,31 @@ the files each stage explicitly lists; developers must update those dependency
 lists when adding result-affecting code. A dirty working tree or a passing
 receipt alone is not a scientific approval.
 
-Completed archive pairs and list/metric partitions can be reused after their
-receipts match. Unfinished archives may restart. A readable Parquet file is not
+Completed covers, matrix units and list/metric partitions can be reused after
+their keys match. Unfinished archives may restart. A readable Parquet file is not
 sufficient evidence of compatibility. Changes to trait metadata invalidate
 metric receipts even if spatial memberships are unchanged. Changing row policy,
 geometry code or source inputs invalidates affected spatial products.
 
-The direct aggregator reconciles archives, pair totals, duplicates and lists
-before atomically selecting a new `serving/current` generation. Tile outputs
-and metadata similarly move together into a generation. The last valid result
+The list export reconciles matrix entries, duplicates and lists, then writes
+`serving/current` with a receipt; a stage is current only when its receipt
+matches its key. Tile outputs and metadata are recorded the same way. The last valid result
 is preserved on managed failures. Publication of a local generation is separate
 from updating a running database or publicly deploying restricted data.
+
+Every registered source states a licence class in `config/data_sources.toml`
+(`open`, `noncommercial` or `restricted`) beside its licence text. Graph records
+carry the most restrictive class of their inputs; an input with no class stays
+unknown and is never treated as open. `ark publish-check` refuses any output
+whose class does not allow the target unless a `permission` decision names that
+exact output (stage and content hash) and target. The classes are a
+conservative engineering control for DATA_POLICY.md, not a legal reading of it.
+GBIF's per-record licences are not yet tracked.
+
+Reviewed choices are recorded as decisions in `config/decisions/` (format in
+`ark_pipeline/decisions.py`): scope, outcome, reviewer, date, rationale,
+evidence and what they supersede. A large machine-made set, such as the
+reviewed ecosystem evidence, stays a separate file named by its sha256.
 
 `data-status` is intentionally cheaper than a complete checksum scan and can
 report `present-unverified`. A source can be present without being current,
@@ -1382,7 +1558,7 @@ uv run python -m ark_pipeline.cli.spatial_audit --data-root /path/to/authorized-
 just data-benchmark --workers 4
 
 # Focused implementation checks used in this review.
-uv run python -m unittest tests.test_antimeridian_unwrap tests.test_spatial_pipeline tests.test_pair_aggregation tests.test_global_build tests.test_serving_metrics tests.test_refresh_crosswalk tests.test_global_metadata tests.test_global_adm2 tests.test_tile_export -q
+uv run python -m unittest tests.test_antimeridian_unwrap tests.test_spatial_pipeline tests.test_covers tests.test_matrix tests.test_pair_aggregation tests.test_global_build tests.test_serving_metrics tests.test_refresh_crosswalk tests.test_global_metadata tests.test_global_adm2 tests.test_tile_export -q
 bun test frontend/tests/mapDomains.test.ts frontend/tests/boundaryCatalogues.test.ts
 ```
 

@@ -97,6 +97,16 @@ of these:
   benchmark fixture before the old stage is retired. Any difference is a bug until
   proven otherwise. If a change in output is intended, it is a separate stage
   under the non-goals rule.
+- **One stated exception: float sums.** Decided 10 November 2026. Columns that
+  are sums of floats (mapped areas, area fractions, rarity sums) are compared
+  with a relative tolerance of 1e-12, the tolerance the earlier
+  [spatial analytics replay](../performance/spatial_analytics_optimization.md)
+  used. The SQL engine adds in no fixed order, so the baseline's last bits are
+  not reproducible even by the baseline. The new path adds in one fixed order
+  (cell order within a work unit, then unit order) and is deterministic. The
+  tolerance applies to float columns only: integer, string and boolean columns,
+  row sets and row order stay exactly equal, and every gate result names the
+  files that needed the tolerance.
 - **A slow reference implementation.** Each matrix or tree operation has a
   short, obviously correct reference implementation (plain Python or SQL over
   the same inputs). Randomized tests compare the fast path with the reference on
@@ -217,8 +227,9 @@ sketch assumed a few hundred lines in-house with no heavy orchestrator.
 
 **Decided.** A build is described by one declarative, versioned profile:
 sources and versions, spatial semantics, resolutions, zone frameworks, enabled
-stages and scores. The six `config/spatial_semantics_*.toml` files become
-parameters of it. The benchmark fixture, the synthetic public pack, the full
+stages and scores. The six former `spatial_semantics_*.toml` files are now
+profiles in `config/profiles/`, with `extends` for shared settings (step 6; see
+[sources and profiles](redesign_sources.md#4-profiles)). The benchmark fixture, the synthetic public pack, the full
 global build, historical backtest builds and robustness scenarios are all
 profiles, and a scenario shares every upstream output it does not change.
 
@@ -301,8 +312,8 @@ writing any adapter. If the contract fits both, it will fit the rest.
 - One ARK species ID is the only identifier downstream of identity resolution.
   Per-source work beside it, such as range covers and the GBIF table, stays
   keyed by source ID (`iucn_sis:<id>`, GBIF taxon key) permanently. ARK IDs are
-  applied at matrix assembly, so taxonomy releases, splits and lumps never
-  invalidate a cover.
+  applied downstream of that work (at serving load since step 5), so taxonomy
+  releases, splits and lumps never invalidate a cover.
 - Source identifiers (IUCN SIS, NCBI, GoaT, OTT, COL, GBIF) stay in their own
   namespaces. The SIS-valued `gbif_accepted_id` alias is retired.
 - The crosswalk is stored as edges between ARK IDs and source IDs. The edges can
@@ -311,8 +322,27 @@ writing any adapter. If the contract fits both, it will fit the rest.
 - Permission to transfer evidence across an edge is explicit and follows the
   reviewed rules. A match probability alone never grants transfer.
 
-**Open.** The edge schema, how ARK IDs are minted and kept stable across
-taxonomy releases, and where a future match probability is stored.
+**Decided in step 4 (10 November 2026).** ARK IDs start one-to-one with SIS IDs
+in SIS order. A split or lump retires every concept involved and mints new IDs
+with `split`/`lump` lineage links; IDs are never reused, and a name or authority
+change keeps the ID. Edges are `(ark_id, namespace, source_id, relation,
+transfer, evidence, decision_id, release)`, with relations `equal`, `lumped`
+and `unresolved` so far ([methodology §4](../../methodology.md#ark-species-ids-pipeline-redesign-step-4)).
+
+**Decided in step 5 (11 November 2026).** The API names species only by ARK ID
+(`ark_id` in rows and suggestions, `/api/species/{ark_id}/cells` and
+`/assessment`). The serving store attaches ARK IDs when it loads a generation,
+from a registry snapshot named by `CONCEPT_REGISTRY_PATH`, and refuses a
+generation with a species the registry does not cover. The matrix and the
+serving exports keep SIS-valued source IDs, so the matrix is not where ARK IDs
+are applied after all: like covers, it is per-source work, and keeping it
+source-keyed means a taxonomy release changes no gated matrix or export hash.
+The SIS-valued `gbif_accepted_id` column survives only inside the builders and
+exports. Analysis endpoints still take SIS IDs (`species_id`).
+
+**Open.** Where a future match probability is stored; `split` and
+`overlapping` edge relations, which today's one-taxon-per-SIS crosswalk cannot
+produce.
 
 **Before implementing:** design ARK ID stability first. Backtesting and change
 tracking need the same species to keep the same ID across years of releases,
@@ -412,12 +442,30 @@ objective) before building the registry.
 **Decided.** A serving generation is immutable and names every artifact the API,
 tiles and client consume. API responses identify their generation.
 
+**Decided in step 5 (10 November 2026): tile strategy.** Today's design
+already is the sketch, so it stays. Resolution-7 tiles are rendered on demand,
+per web tile, from per-base-cell aggregate partitions sorted by cell; the
+matrix writes exactly those partitions (`A·F`, row-identical to today's). The
+resolution-3 layer is about 40,000 cells, so one tippecanoe pass over the
+matrix's resolution-3 union stays. The serving builders read matrix outputs by
+path and need no matrix awareness. Tile equality is checked by decoded content
+(features and properties per tile), not archive bytes, which depend on
+feature order and generator metadata.
+
+**Decided in step 5 (11 November 2026): DuckDB in process, no PostgreSQL.**
+Karl August's rule was that the faster backend wins, with DuckDB tuned as
+thoroughly as PostgreSQL. A sandbox benchmark (8 CPU, 32 GiB, the 25 October
+full candidate) ran both on the same 25 request cases. Results were equal in
+all 25 cases. DuckDB was faster at the median in 20 of 25 (default species page
+134 → 9 ms, a large country filter 184 → 19 ms, resolution-7 cell detail
+19 → 9 ms). PostgreSQL was faster only on contains and fuzzy search and
+suggestions, by 2 to 16 ms. Under 16 concurrent clients DuckDB served 152
+requests/s against PostgreSQL's 36. The serving generation's Parquet files
+are loaded once at startup (17 s, 1.9 GB resident), so the database load,
+its schema and migrations disappear.
+
 **Open.**
 
-- **PostgreSQL or Parquet.** If serving reads immutable Arrow/Parquet through
-  DuckDB, the database load and its migrations disappear. Measure API latency
-  for species pagination, cell detail and search before deciding.
-- Tile generation strategy (parallel per tile from the matrix is the sketch).
 - Shipping the resolution-3 matrix to the browser so additive scores recompute
   client-side. This needs a publication decision first (§12).
 
@@ -449,8 +497,13 @@ external copy refuse restricted outputs unless a recorded permission covers
 them. This enforces [DATA_POLICY.md](../../DATA_POLICY.md) mechanically. It does
 not settle what the policy permits.
 
-**Open.** The class list, where permissions are recorded, and per-record
-licences inside one source (GBIF mixes CC0, CC BY and CC BY-NC).
+**Decided in step 4.** Three classes, `open` < `noncommercial` < `restricted`,
+with each source's licence text kept beside its class. Permissions are
+`permission` decisions (§13) naming one output's stage, content hash and
+targets. An unknown class is never open.
+
+**Open.** Per-record licences inside one source (GBIF mixes CC0, CC BY and
+CC BY-NC), in step 7.
 
 ### 13. Review decisions
 
@@ -460,7 +513,13 @@ decisions (scope, decision, reviewer, date, rationale, evidence, what they
 supersede). Stages consume them like any other input, so a new decision
 invalidates exactly the affected outputs.
 
-**Open.** Format, storage and the review workflow.
+**Decided in step 4.** Hand-written decisions are TOML files in
+`config/decisions/`, tracked in Git; large machine-made sets stay versioned
+artifacts that a decision names by sha256. A stage reads the active decisions
+of one kind as a hashed input.
+
+**Open.** The review workflow (who reviews, and how a proposed decision is
+discussed before it is recorded).
 
 ### 14. Missing values
 
@@ -469,7 +528,11 @@ withheld, with a reason (such as unsafe identity, no tree tip or not assessed).
 Aggregates report counts per state alongside values. This replaces
 nullable-boolean conventions such as `IS DISTINCT FROM false`.
 
-**Open.** Encoding and the reason list.
+**Decided in step 4.** `<field>_state` and `<field>_reason` string columns
+beside the unchanged boolean; reasons are listed in
+`ark_pipeline/evidence_states.py` and [methodology §10](../../methodology.md#evidence-states).
+
+**Open.** Per-state counts in coarse cells and serving, once a view uses them.
 
 ### 15. Execution
 
@@ -587,7 +650,8 @@ folders need a review: keep the parts that are inputs to review decisions.
   a real range gap, and absence of records is not evidence of absence.
 - The full tier is a **wide species × resolution-7 H3 cell table**: one row per
   species and cell, keeping per-entry summaries that future features are likely
-  to need. Point-level records are not kept as a table unless a feature needs them.
+  to need. The extracted records are kept beside it as a private record-level
+  table (decided 12 November, below).
 - Its presence entries form a matrix `G` beside `A`. Concordance, records outside
   mapped ranges and mapped ranges without records are comparisons of the two,
   reported with the wording rules of the concordance proposal.
@@ -624,24 +688,305 @@ folders need a review: keep the parts that are inputs to review decisions.
   Diversity itself needs the sequences, from BOLD or GenBank.
 - **GBIF's SQL download API** has no H3 function.
 
-**Open.**
+**Decided after the pilot and the full extract (11 November 2026).** Code:
+`ark_pipeline/occurrences/` (`gbif.py`, `mapping.py`, `presence.py`,
+`concordance.py`).
 
-- Whether to query the snapshot in place from a sandbox (the current favourite:
-  no raw copy, read only needed columns) or use GBIF's download API. Also what
-  to do if old snapshots disappear.
-- How to get `isSequenced` and other fields missing from the snapshot.
-- The filters: basis-of-record set, coordinate-uncertainty threshold, which
-  quality flags exclude a record, and whether introduced records are excluded
-  or only labelled.
-- The exact columns of the wide table. Candidates: record count, first and last
-  year, counts per month, counts by basis of record and establishment means,
-  sequenced count, best coordinate uncertainty, dataset count, licence class.
-- How GBIF taxon keys map to ARK IDs (§4), and how unresolved keys are reported.
+- **Route: the snapshot is queried in place** from a CoreWeave sandbox with
+  DuckDB over S3, reading only the columns the wide table needs. No raw copy
+  is kept. The profile's `[occurrences]` table names the snapshot date, and
+  the build cites that snapshot's DOI from `citation.txt`. The download API
+  stays a fallback for fields the snapshot lacks.
+- **Vanishing snapshots don't break builds.** The persisted wide table is the
+  build input, stored in the private store under the snapshot date. A later
+  snapshot is a new source version with its own build diff. A rebuild never
+  needs to re-read an old snapshot.
+- **The extract runs in chunks.** It reads 400 snapshot files per chunk, each
+  chunk in its own process with a deadline, and kills and retries a chunk
+  that stalls. The pilot showed why. A 100-file sample read in 14.2 s, but one
+  query over all 10,346 files stalled for more than 25 minutes with no error
+  and no progress, and the sandbox had to be stopped. A finished chunk writes
+  `points/<class>/<chunk>.parquet` and then a marker, so a rerun resumes.
+  Four chunks run at once by default in the sandbox build, each with its own
+  DuckDB memory limit (6 GB) and spill directory.
+- **Filters drop only records that can't be a located presence.** A record is
+  dropped when:
+  - it has no species key or no coordinates;
+  - its `occurrenceStatus` is not `PRESENT`;
+  - it carries a fatal coordinate flag (`ZERO_COORDINATE`,
+    `COORDINATE_OUT_OF_RANGE`, `COORDINATE_INVALID` or
+    `COUNTRY_COORDINATE_MISMATCH`);
+  - its basis of record is `FOSSIL_SPECIMEN` or `LIVING_SPECIMEN` (zoos and
+    gardens);
+  - it has no class, or its class is excluded (§18).
 
-**Before implementing:** run a one-class pilot (for example amphibians) in a
-sandbox and measure scan time, bytes read, row count and table size. Then
-decide the retrieval route, filters and columns, and write them down before
-running all non-bird classes.
+  Coordinate uncertainty and introduced status are **not** filters. They are
+  columns, so a later choice is a filter on the wide table, not a rebuild. `G`
+  marks precise support and introduced support as bits. PRECISE means at
+  least one record that itself passes the positional screen
+  (`precise_records > 0`: uncertainty above 0 and at most 1 km, not suspected
+  coarse, no suspect-coordinate flag); see the decision at the end of this
+  section.
+- **The wide table has one row per GBIF species key and resolution-7 cell,**
+  with these columns:
+  - `records`, `first_year`, `last_year` and `month_records[12]`;
+  - counts by basis of record: `human_observation`, `specimen` (preserved
+    specimen, material sample and material citation) and
+    `machine_observation`;
+  - counts by establishment means: `introduced` (introduced, invasive,
+    naturalised or managed) and `native`;
+  - `best_uncertainty_m` and `records_without_uncertainty`;
+  - `datasets` and `licence_class` (the most restrictive record: 0 CC0, 1 CC BY,
+    2 other);
+  - record quality, added on 12 November: `worst_uncertainty_m`; counts by
+    stated uncertainty (`uncertainty_1km`, `_10km`, `_100km`, `_over_100km`,
+    and `records_zero_uncertainty` and `uncertainty_invalid` apart from the
+    missing count); `suspected_coarse` (declared precision of 0.1° or coarser,
+    or both coordinates on a 0.1° grid); `suspect_coordinate` (a continent
+    mismatch, a presumed swapped or negated coordinate, a failed or suspicious
+    reprojection or a footprint mismatch); `fuzzy_taxon_match`; `with_media`;
+    `precise_records` (uncertainty above 0 and at most 1 km, not suspected
+    coarse, no suspect flag); and `dataset_keys`, the sorted dataset IDs.
+    GBIF's `COORDINATE_ROUNDED` is not used: it marks GBIF's own rounding to
+    five decimals, not a coarse source coordinate.
+
+  It is written as one file per class, sorted by key and cell.
+- **GBIF species keys are strings.** In the 2026 snapshots they are
+  Catalogue of Life–style identifiers of 4–5 characters (`6WR99` is *Rana
+  temporaria*). Only 32,070 of the 11.75 million kept amphibian records have a
+  key that parses as an integer. The wide table, the mapping and the
+  unresolved report all keep `taxon_key` as text. Casting it to an integer
+  failed the first bird-free run at the wide step. They are COL XR taxon IDs:
+  `6WR99` is the accepted *Rana temporaria* in the pinned COL XR 2026-10-16
+  archive too (checked 14 November).
+- **The mapping is an exact binomial match within one kingdom** to IUCN species
+  rows, excluding infraspecific rows. A key that matches two IUCN species
+  stays unmapped, and two keys of one species are merged. Every key that
+  doesn't reach exactly one species of `A`'s dimension goes to
+  `g/unresolved.parquet`, with its record and cell counts and a reason:
+  `unmapped`, or `no-range` (an IUCN species without cells in `A`). A second
+  rule, `col-synonym`, was added on 14 November (below); each row records its
+  rule.
+
+**Decided on 12 November 2026: how uncertain locations are represented.** Two
+independent reviews, given the same neutral brief, reached the same answer:
+
+- **A record stays in the cell of its stated point,** and uncertainty stays
+  visible as tiers: precise, coarse, unknown and suspect. Missing uncertainty
+  is unknown, never zero or small.
+- **Records are not spread over their uncertainty radius.** A footprint is
+  where the record could be, not where the species is, so spreading inflates
+  presence. Fractional weights assume a location distribution the radius does
+  not give, and the cost grows with the radius squared. Assigning a coarser
+  cell from the uncertainty is not a fix either: a parent cell need not contain
+  the uncertainty circle.
+- **Stronger outside-range claims need a footprint test,** not shared parent
+  cells. The current concordance bins describe grid relationships, not
+  distances. A claim of "outside the mapped range beyond the stated
+  uncertainty" needs the record's whole footprint disjoint from the range.
+  Overlap means unresolved, not concordant. Implemented on 14 November
+  (`occurrences/footprint.py`; see "The footprint test" below).
+- **So the extracted records are kept** as a private record-level table: GBIF
+  ID, exact coordinates, uncertainty, declared precision, the full issue list,
+  media, dataset, date, basis, establishment means and licence, partitioned by
+  class like the extract. Bands cannot recover individual radii or positions
+  within a cell, and GBIF does not promise to keep old snapshots. The table is
+  private build input, never served.
+
+**Measured on the 1 November 2026 snapshot (bird-free).**
+
+- **Filter funnel** on a seeded sample of 200 of 10,346 files. Each column is
+  the share of all records still kept after that stage and every earlier one.
+
+  | Records | All | Species key | Coordinates | Present | No fatal flag | Basis |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Amphibia | 167,589 | 94.4% | 91.2% | 91.1% | 91.0% | 91.0% |
+  | Other non-bird classes | 26,815,241 | 82.3% | 77.5% | 68.6% | 68.5% | 68.3% |
+
+  The largest losses are records without a species key and records that are
+  not presences. Records with no class are 1.08 million in the sample. Only
+  8,476 of them would pass the other filters, under 0.05% of the kept
+  records, and they are dropped because they can't be partitioned.
+- **Full extract.** It took 3,204 s on 8 CPUs and 32 GiB, and received
+  59.4 GB of the 271.8 GB snapshot. It kept 1,065,662,162 non-bird records in
+  440 classes, written as 15.2 GB of zstd Parquet.
+  - The largest classes are Magnoliopsida (376.7 M records), Insecta (269.9 M),
+    Liliopsida (103.0 M), Teleostei (81.6 M) and Mammalia (46.5 M).
+  - Amphibia has 11.75 M records.
+  - One chunk at a time kept the load average near 1: the chunks are bound by
+    network latency, not cores. Rerun with four chunks at once (same host
+    class, same snapshot), the extract took 1,059 s (3.0× faster), received
+    62.1 GB and wrote the same 1,065,662,162 records in the same 440 classes.
+- **Wide table** (405 s): 276,920,756 species × cell rows for 1,278,293 GBIF
+  species keys, 2.16 GB of zstd Parquet. The largest classes are Magnoliopsida
+  (111.0 M rows), Insecta (59.4 M) and Liliopsida (30.0 M).
+- **Record quality** (rerun on 12 November in the same sandbox, same snapshot):
+  - The extract with the record fields took 1,856 s and wrote the same
+    1,065,662,162 records in 440 classes (20.6 GB of points).
+  - The first wide rebuild ran out of memory on Insecta (4.7 GB of points, over
+    the 20 GB limit). The per-cell dataset-key list is an aggregate state that
+    DuckDB keeps in memory. Classes over 1 GiB of points are now grouped one
+    species-key hash bucket at a time and merged by a sort that can spill. On a
+    synthetic fixture the result is identical to one pass in rows and order. The
+    rebuild took 1,288 s, with a peak RSS of 23.3 GB, and wrote 3.17 GB for the
+    same 276,920,756 rows and 1,278,293 keys.
+  - Every column of the corrected table is row-identical in the new one, in all
+    440 classes, so `G` and the concordance stand without a rebuild.
+  - Uncertainty across all records: unstated for 26.4%, ≤1 km for 39.9%,
+    1–10 km for 31.6%, 10–100 km for 1.9% and over 100 km for 0.13%. No record
+    states 0 m. GBIF flags 0.19% as invalid uncertainty.
+  - `precise_records` covers 418.0 M records (39.2%) and reaches 133.2 M of the
+    276.9 M rows (48.1%).
+  - Suspected coarse: 1.84%. A suspect-coordinate flag: 1.46%. A fuzzy or
+    higher-rank name match: 0.70%. With media: 18.7%. The records come from
+    66,185 datasets.
+  - The compacted record-level table holds 440 files, one per class, sorted by
+    species key and cell: 1,065,662,162 rows in 15.65 GB, compacted in 639 s.
+  - The wide table went up as a new version of the private
+    `gbif-2026-11-01-bird-free` artifact, and the record-level table as the
+    private `gbif-2026-11-01-bird-free-points`. Both uploads have passing
+    receipts. At about 12 MB/s from the sandbox, the 440 small record files
+    came close to the sandbox's 6 h limit, so most were sent by side uploads
+    (`-staging`) and the main upload reused them by content hash.
+- **Mapping:** 135,001 keys reach 134,610 IUCN species exactly once, carrying
+  336.6 M records (31.6%); none is ambiguous. 37,017 of those keys belong to
+  species without cells in `A` (96.6 M records), so 240.0 M records (22.5%)
+  reach a species with a mapped range. The other 1,143,292 keys
+  (729.1 M records) are unmapped. The largest are common European butterflies
+  and grassland plants (*Maniola jurtina* 4.6 M records, *Pieris rapae*
+  3.7 M, *Plantago lanceolata* 1.9 M). Whether they are missing from the IUCN
+  table or missed by the exact match has not been checked.
+- **`G`** (9 s, beside the 25 October `A`): 47,556,529 species × cell entries
+  for 97,757 of `A`'s 115,408 species.
+- **Concordance** (181 s on 9 cores): of the 47,556,529 occurrence cells,
+  32,930,612 (69.2%) are inside the species' mapped range. Of the 14,625,917
+  outside, 2,394,529 share the range's resolution-5 parent, 3,882,485 its
+  resolution-3 parent and 8,348,903 neither. 480,650 outside cells have an
+  introduced record. Per species, the median share of occurrence cells inside
+  the range is 0.65. 10,523 species have every occurrence cell inside, and
+  74,676 have cells beyond the range's resolution-3 parents (35,596 counting
+  only precise cells, 36,634 under the earlier PRECISE definition; see below). Records cover a median 0.95% of a range's cells, and
+  17,651 range species have no record at all. These are grid comparisons of
+  stated points, not distances; see the uncertainty decision above.
+- **Two bugs found at scale.** The first concordance would have taken about
+  6.5 h. It sorted every range entry of each unit. It now drops range entries
+  of species without records in the unit before searching, searches the few
+  distinct record cells instead of sorting the range, and spreads units over
+  all cores: 176 s. Separately, `introduced` and `native` were zero
+  everywhere, because the snapshot writes establishment means in lower case.
+  The comparison is now case-insensitive. The extract, wide table, `G` and
+  concordance were rebuilt (extract 1,891 s, one chunk stalled and was
+  retried). Only the introduced and native counts changed.
+
+**Decided on 14 November 2026: synonym links, and which taxonomy supplies them.**
+
+- **Rule `col-synonym`.** For a key the exact rule left unmapped, an IUCN
+  species name that COL XR lists as a species-rank synonym (plain, homotypic
+  or heterotypic; never ambiguous, pro parte or misapplied) of that key, in
+  the same kingdom, links the key to that IUCN species. It applies only when
+  the key reaches one IUCN species and that species reaches one key. Lumps and
+  splits stay unmapped and reported, never resolved by choosing one side.
+- **COL XR, not the 2023 GBIF Backbone.** GBIF has interpreted occurrences
+  against COL XR since 2025, so the snapshot's keys are COL XR taxon IDs. The
+  first implementation read synonyms from the 2023 backbone, on the assumption
+  that its IDs were the records' keys. Its integer IDs would have joined
+  nothing; the check above caught it before the run reached the mapping step.
+  The legacy backbone stays registered for its own identifiers (hotlinks and
+  the crosswalk comparison) and is never joined to occurrence keys.
+- **One pinned release.** Synonyms come from the pinned COL XR 2026-10-16
+  archive, a fortnight before the 1 November snapshot. COL IDs are stable
+  across releases; a key the pinned release lacks just gets no synonym link.
+- **Measured (sandbox `b12d58fd`, 14 November).** Of 1,278,293 GBIF taxa
+  (1,065,662,162 bird-free records), the exact rule maps 135,001 taxa
+  (336.6 M records). Synonyms add 7,177 taxa and 19.3 M records, giving
+  142,178 taxa, 355.9 M records (33.4%) and 141,346 IUCN species reached.
+  302 keys reached more than one species through synonyms and stay unmapped.
+  The largest unmapped names are common European butterflies and grasses
+  (*Maniola jurtina*, *Pieris rapae*, *Plantago lanceolata*); why each is
+  unmatched is not yet checked.
+- **The views it feeds.** The served map now offers IUCN ranges, GBIF records
+  and both combined (`--membership iucn|gbif|combined`, one coverage profile
+  each; [coverage profiles](coverage_profiles.md)). Records marked introduced
+  are left out, as before.
+
+**The footprint test (14 November).** `occurrences/footprint.py` reads the
+record-level table, one record at a time, for mapped species, and puts each
+record in one class per species:
+
+- *inside*: its resolution-7 cell is in the species' `A`;
+- *beyond*: outside, and its uncertainty disc misses every range cell;
+- *overlapping*: outside, and the disc may reach a range cell. This is
+  unresolved, not concordant;
+- *untestable*: outside, with no stated radius, a radius of 0 or over 50 km,
+  GBIF's invalid-uncertainty flag, suspected coarse coordinates or a suspect
+  coordinate flag;
+- *introduced outside*: outside and marked introduced; never tested, since
+  IUCN ranges default to native origin.
+
+The geometry is conservative, so *beyond* errs toward *overlapping*. Each
+range cell is replaced by a 2 km disc around its centre; the largest
+resolution-7 centre-to-vertex distance found was 1.55 km. Distances are
+great-circle. Range cells come from the record's resolution-2 unit and its six
+neighbours, which reach well past 50 km plus a cell. A test checks the classes
+against a brute-force reference across unit edges, and checks that every
+*beyond* disc misses densified cell boundaries. Nothing is served; the wording
+review comes first.
+
+*Measured (sandbox `b6f55f8d`, 15 November),* over the 115,408 species of the
+12 November `A` and the exact-plus-synonym mapping. 101,738 species have
+records; of their 245.4 M records:
+
+| Class | Records | Species with any |
+|---|---:|---:|
+| inside | 186.6 M | |
+| beyond | 31.4 M (12.8%) | 57,912 |
+| beyond, radius ≤ 1 km | 23.5 M | 48,111 |
+| overlapping | 3.8 M | |
+| untestable | 21.7 M | |
+| introduced outside | 1.9 M | |
+
+The median share of *beyond* among a species' tested and inside records is
+1.6%, and 9,962 species have more *beyond* than *inside* records. *Beyond*
+says the record and the range map disagree beyond the stated uncertainty. It
+does not say which is wrong: a vagrant, a misidentification, a mislabelled
+coordinate or an out-of-date range all land here. The whole run, including
+pulling sources and rebuilding `A`, took about 78 minutes on 8 CPUs; stage
+timings and worker memory were not recovered, since the watcher lost its
+connection.
+
+**Still open.**
+
+- `isSequenced` and the other fields the snapshot lacks. The plan is a
+  download-API query with an `isSequenced` predicate when the marker-diversity
+  work needs it. It is a research stage, not part of the core build.
+- Wording for outside-range records, from the footprint classes, before any
+  of it reaches the site.
+- **PRECISE is per record (decided 12 November, after a two-model review).**
+  It was "best stated uncertainty within the threshold", which let a suspect
+  record supply a cell's only precise support. It is now
+  `precise_records > 0`: at least one record passes the uncertainty,
+  coarseness and coordinate-flag checks itself. Coarse or suspect records
+  beside it neither set nor clear the bit; a share or majority rule was
+  rejected because record counts track sampling effort and duplication. The
+  wide table counts the predicate at 1 km, so a profile with another
+  `precise_uncertainty_m` is refused. PRECISE is screened support, not a
+  verified location, and it does not establish that a record's footprint lies
+  outside the range: the footprint test must use one record's own
+  uncertainty. RECORD and INTRODUCED are unchanged, and new PRECISE entries
+  are a subset of the old ones.
+- **Rebuilt with per-record PRECISE (12 November, sandbox `541a0e92`).**
+  `A` from the 25 October lists (625 s), `G` (9 s) and the concordance
+  (176 s). Entries, RECORD/INTRODUCED counts and every unscreened figure
+  above are unchanged, as expected. Precise outside-range cells fell from
+  6,765,892 to 6,589,725 (−176,167, −2.6%): same resolution-5 parent
+  1,145,774 → 1,102,652 (−3.8%), same resolution-3 parent
+  1,793,568 → 1,747,633 (−2.6%), farther 3,826,550 → 3,739,440 (−2.3%).
+  Species with precise cells beyond the range's resolution-3 parents:
+  36,634 → 35,596 (−1,038). So the screen removes few precise entries,
+  and fewer far from the range than near it. Lost inside-range PRECISE
+  entries and the per-class split were not counted; the concordance does
+  not tally inside cells by precision. `g/unresolved` and the concordance
+  are the latest version of the private GBIF artifact.
 
 ### 18. Taxonomic scope and birds
 
@@ -700,14 +1045,15 @@ implementation.
 | Tiles, 812.7 s | Parallel tile encoding from the matrix | Scales with cores (target) |
 | Prepared-input validation, 373.2 s | Validation recorded at write time | Seconds |
 | Species metadata scan, 272.0 s | Columnar dimension build | Seconds (target) |
-| Database load | Possibly removed (§10) | Removed if serving reads Parquet |
+| Database load | Removed (§10, step 5) | Serving loads the Parquet generation in process |
 | ~2 TB scratch | No pair spill; partitioned matrices on sandbox disk | Bounded by matrix size |
 
 **Targets** (projections, not measurements):
 
 - Fresh global build: current coverage time plus minutes for everything
-  downstream. Coverage has no measured fresh global figure yet, so measure it
-  before setting an end-to-end target.
+  downstream. Measured on 12 November: fresh global coverage through the
+  cover route takes about 6 h on 8 CPUs (ingest 35 min, covers 5 h 8 min,
+  assembly 20 min; [progress, step 3](redesign_progress.md#step-3-coverage)).
 - Source update in minutes, proportional to changed species.
 - Any additive score recomputes globally in seconds, including 256-draw
   distributions at resolution 3.
@@ -872,7 +1218,7 @@ Steps 1–2 must be useful on their own, so the rewrite can stop there if needed
 4. **Identity, missing-value states, licence classes, decisions.** Restructure
    without changing which transfers occur. Gate: identical served values, with
    new fields added alongside.
-5. **Tiles and serving.** Decide PostgreSQL. Gate: tile content equality and API
+5. **Tiles and serving.** Decide PostgreSQL or DuckDB (DuckDB won). Gate: tile content equality and API
    contract tests.
 6. **Sources, profiles and cloud storage.** Rewrite acquisition as adapters,
    collapse the semantics files, retain versions, upload the missing source

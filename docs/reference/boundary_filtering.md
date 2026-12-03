@@ -116,8 +116,8 @@ boundaries, not a claim that every administrative change through 2026 is covered
   partitions. It is ignored by Git and the browser does not request or render it.
 - PMTiles features carry `j`, `a1`, `mun`, `eez`, and `eco` properties. Multiple codes
   use a compact `|` delimiter because vector-tile attributes are scalar values.
-- `data/exports/cell_boundaries.parquet` carries resolution-3 memberships into
-  PostgreSQL array columns in the `cell_boundaries` table.
+- `data/exports/cell_boundaries.parquet` carries resolution-3 memberships as list
+  columns, which the serving store loads at startup.
 - Dynamic resolution-7 requests accept all framework query parameters and
   discard non-matching cells before serializing GeoJSON.
 
@@ -153,12 +153,12 @@ just data-prepare --tiles
 ```
 
 Installing boundary data does not rewrite previously built maps. Rebuild map
-metadata, coarse memberships and tiles after changing a framework, and reload
-the serving database as appropriate. Restart an already-running backend so its
-cached boundary indexes pick up the new generation. Pair generation is unaffected.
+metadata, coarse memberships and tiles after changing a framework. Restart an
+already-running backend so its serving store and cached boundary indexes pick up
+the new generation. Pair generation is unaffected.
 
-After changing a framework, run `just build-data` and `just db-load` so PMTiles,
-map domains, Parquet memberships, and PostgreSQL remain in sync.
+After changing a framework, run `just build-data` and restart the API so PMTiles,
+map domains, Parquet memberships and the serving store remain in sync.
 
 Required credits and canonical provider links are recorded in `NOTICE.md`.
 

@@ -122,8 +122,9 @@ sample/project/assembly evidence predicate and the `has_ebp_criteria_evidence`
 criteria-text check against a versioned assembly
 standard. Keep IUCN Data Deficient separate from missing GoaT information.
 Validate score objectives and ranking sensitivity before treating configurable
-weights as conservation recommendations. Migrate the SIS-valued
-`gbif_accepted_id` compatibility alias. See A07–A13.
+weights as conservation recommendations. The API now names species by ARK ID;
+the SIS-valued `gbif_accepted_id` alias remains only inside builders and
+exports. See A07–A13.
 
 The optional metadata work preserves resampling markers alongside evidence stage.
 A dedicated resampling score/filter remains to be designed: a resampling request
@@ -185,7 +186,7 @@ generated serving data. A normal clone should run immediately with a small,
 clearly labelled synthetic data pack, while authorized users can construct the
 real global profile from files they obtained directly from the providers.
 
-Build on the validated `just download`, `just update`, and `just start`
+Build on the validated `just sources-update` and `just start`
 workflow. The remaining release profile must:
 
 - identify every required input, version, and official download location
@@ -273,7 +274,7 @@ Evaluate switching from resolution-3 to resolution-7 cells sooner while zooming 
 The optional interface branch explores linear, logarithmic and Jenks modes in the
 paint-bucket menu. Its proposed defaults are log with offset 1 (0.01–1000),
 contrast gamma 1 (0.1–5), Jenks 5 classes (2–9, bounded by distinct values), and
-80% transparency (0% opaque to 100% invisible). Increment/decrement arrows,
+60% transparency (0% opaque to 100% invisible). Increment/decrement arrows,
 hover/focus help and compact inline parameters should remain usable. Explanatory text,
 parameter expansion and the bottom-left legend were intentionally removed in
 that prototype; this roadmap does not request their return.
@@ -619,30 +620,32 @@ the alternative. Threat weight × Myr and × √Myr were tried and removed: on t
 local generation √Myr shared 892 of the top 1,000 with expected loss, and
 linear mainly promoted deep EN/VU/DD lineages. Species without a safe tree
 placement, and gaps withheld for an incomplete baseline, stay unscored rather
-than zero. The map still colours cells from bucket counts. A branch-length map
-mode needs served per-cell sums of gap per threat category.
+than zero. The map colours cells from the fair-share gap layer below when a
+build serves it, and falls back to bucket counts otherwise.
 
 The phylogenetic stage now also publishes two bounds over every placed species,
 withheld ones included: `gap_upper_myr` (marginal gap assuming the species is
 unsequenced unless represented) and `gap_share_upper_myr` (each uncovered branch
 split equally among the unsequenced assessed species below it). Marginal gaps
-answer "what does sequencing only this species gain?" and suit the species table
-(`score_mode=expected-loss-upper`). Shares answer "how much of the remaining gap
+answer "what does sequencing only this species gain?" (the table's "Sequencing
+gain" option, `score=expected-loss-upper`). Shares answer "how much of the remaining gap
 is this species responsible for?" and sum to the uncovered branch union, so they
 suit cell sums; marginal gaps summed over the local generation are 4.5× that
 union. Remaining work:
 
-- **Map gap layer:** the optional `--phylogenetic-aggregates` stage
-  (`cli/analytical_prepare.py`) now writes per-cell `share_upper_<cat>_myr` sums
-  for CR/EN/VU/NT/DD/LC and `share_unavailable_species` into
-  `opportunities_res3/res7.parquet`, so threat sliders can be reapplied in the
-  browser. Extinct species claim no share. **Before the next rebuild, check that
-  this works on a small real sample:** shares per cell are finite, all-cell sums
-  per category reconcile with the species-level shares (coarse memberships are
-  distinct), and res-3 values are not sums of res-7 cells. Still to do: serve the
-  columns in the map bundle and add a map mode with a legend that states it is
-  an upper bound and shows unavailable species (UI mocks first).
-- **Table UI:** done; withheld species are ranked at their upper bound by default.
+- **Map gap layer (done, 14 November):** the production graph's `gap_metrics`
+  stage (`matrix/gap.py`, run with `--priorities`) sums each species' fair
+  share of unsequenced history × extinction probability per cell from the
+  matrix, with a range-rarity variant. The backend serves it beside the map
+  bundle (`GAP_METRICS_GENERATION_PATH`), and "Phylogenetic gap" is the default
+  score on the map and in the table, with "Custom weights" as the alternative.
+  The older `--phylogenetic-aggregates` per-category columns remain for slider
+  experiments only.
+- **Table UI:** done (1 December); the table and API default to fair shares
+  (`score=expected-loss-share`), the same term the map sums, after marginal
+  bounds let shared uncovered stems flood the first page. Withheld species keep
+  their upper bound, and those without an NCBI taxon are reported as
+  `no_ncbi_taxon` rather than as unsafe links.
 
 Weightings to try for data exploration, not as defaults:
 
@@ -705,11 +708,12 @@ range/stewardship builders and a reproducible robustness rehearsal. See the
 unavailable identities and the remaining execution/scientific gates. Table UI
 and activation remain separate work.
 
-**Pending rebuild:** the `rooted-gap-bounds-v2` kernel changed the calculation
-code identity, so the 25 October generation (`23cb9660…`) is stale. The loader
-and backend refuse it until the phylogenetic stage is rebuilt from the same
-pinned sources (the cloud `/probe` inputs), then Postgres is reloaded to fill
-`gap_upper_myr`.
+**Rebuilt (13 November):** the `rooted-gap-bounds-v2` kernel changed the
+calculation code identity, so the 25 October generation (`23cb9660…`) became
+stale. The global production run rebuilt it from the same pinned sources as
+generation `1ed9b572…`. That generation has 171,604 species and 150,270
+assessed scored tips, and it fills `gap_upper_myr`. The backend accepts it
+and serves all three score modes.
 
 ### Compute Ark-IV EDGE-style scores from a dated global tree
 
@@ -1291,16 +1295,20 @@ silent replacement, and validate it against point records where they exist.
 
 ### Measure planar versus geodesic edge semantics
 
-**Priority:** P2 · **Status:** Investigation
+**Priority:** P3 · **Status:** Measured; one bin open
 
 Geometry validation, clipping and area calculations operate in planar
 longitude/latitude, while H3 cell edges are great-circle arcs. Near the poles
 and along long polygon edges, the two interpretations of "touches" can diverge
-at resolution 7. The size of this effect has not been measured. First build one
-fixture of long-edged and high-latitude polygons and compare membership under
-both semantics. Only if the difference is material, decide which edge
-interpretation matches the source products, then make exact predicates robust
-and fast. Coordinate this with the any-touch calibration under
+at resolution 7. `ark_pipeline/spatial/edge_semantics.py` emulates the geodesic
+reading by densifying edges along great circles, and a census of all 112,218
+eligible IUCN polygons (76,284 species) measured it: 87% of species never
+deviate by more than 100 m, and a seeded sample of polygons deviating 1–10 km
+changed 0.065% of their cells (redesign progress, step 8). The open part is the
+505 polygons (415 species) whose edges bow 10 km or more; their sample did not
+finish in a 3-hour sandbox. Measure that bin, then decide which edge
+interpretation matches the source products. If it is the geodesic one,
+densify only those source edges rather than changing the kernel. Coordinate this with the any-touch calibration under
 [Validate H3 aggregation assumptions](#validate-h3-aggregation-assumptions).
 
 ### Propagate uncertainty end to end

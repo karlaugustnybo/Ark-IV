@@ -24,7 +24,6 @@ from ark_pipeline.builders.spatial_analytics import (
     mapped_cell_geometries,
     support_summary,
 )
-from ark_pipeline.cli.spatial_analytics import build as publish_spatial_analytics
 from ark_pipeline.runtime.provenance import sha256
 from backend.spatial_analysis import (
     checked_artifact,
@@ -40,7 +39,7 @@ class SpatialAnalyticsTests(unittest.TestCase):
             connection.execute("SET disabled_optimizers='filter_pushdown'")
             with self.assertRaises(duckdb.Error):
                 execute_cell_reduction(connection, 'SELECT * FROM missing_table', True)
-            self.assertEqual(connection.execute("SELECT current_setting('disabled_optimizers')").fetchone()[0], 'filter_pushdown')
+            self.assertEqual(connection.execute("SELECT current_setting('disabled_optimizers')").fetchall()[0][0], 'filter_pushdown')
 
     def test_batch_cell_geometries_preserve_exact_tile_boundaries(self):
         from ark_pipeline.tiles import geometries_for_cells
@@ -84,25 +83,6 @@ class SpatialAnalyticsTests(unittest.TestCase):
             parallel_result = build_jurisdictions(c, [path], {'country': boundary}, parallel, batch_cells=1, workers=2)
             self.assertEqual(parallel_result, result)
             self.assertEqual(pq.read_table(parallel).to_pylist(), pq.read_table(output).to_pylist())
-            memberships = root / 'lists'
-            part = memberships / 'res7_merged_parts/part.parquet'
-            part.parent.mkdir(parents=True)
-            part.write_bytes(path.read_bytes())
-            write_receipt(memberships / 'receipt.json', {'fixture': 1}, {'fine': part}, {})
-            args = SimpleNamespace(h3_root=memberships, output_root=root / 'published',
-                profile='fast-fixture', coverage_status='partial', jurisdictions=None,
-                boundary_catalogue=[('country', boundary)], weights=None, omissions=None,
-                threads=1, memory_limit='256MB', scratch_dir=root / 'scratch')
-            published = publish_spatial_analytics(args)
-            self.assertEqual(publish_spatial_analytics(args)['status'], 'reused')
-            receipt = json.loads((Path(published['generation']) / 'receipt.json').read_text())
-            self.assertIn('jurisdictions', receipt['outputs'])
-            self.assertIn('boundary:country', receipt['identity']['optional'])
-            self.assertEqual(pq.read_table(Path(published['generation']) / 'work/stewardship.parquet').num_rows, 4)
-            boundary.write_text('{}')
-            with self.assertRaises(ValueError):
-                publish_spatial_analytics(args)
-            self.assertEqual((args.output_root / 'current').resolve(), Path(published['generation']).resolve())
 
     def test_canonical_proof_and_generic_overlap_have_equal_results(self):
         with tempfile.TemporaryDirectory() as tmp, duckdb.connect() as c:
@@ -240,18 +220,6 @@ class SpatialAnalyticsTests(unittest.TestCase):
             checked_artifact.cache_clear()
             self.assertEqual(export_serving_lists(root / 'out', **opts)['status'], 'reused')
             self.assertTrue(all(not name.startswith('support_') or 'source_support/' in item['filename'] for name, item in receipt['outputs'].items()))
-            args = SimpleNamespace(h3_root=current, output_root=root / 'published',
-                profile='fast-fixture', coverage_status='partial', jurisdictions=boundary,
-                weights=weights, omissions=omissions, threads=1, memory_limit='256MB', scratch_dir=root / 'scratch2')
-            first = publish_spatial_analytics(args)
-            self.assertEqual(first['status'], 'built')
-            self.assertEqual(publish_spatial_analytics(args)['status'], 'reused')
-            published = (args.output_root / 'current').resolve()
-            self.assertEqual(published, Path(first['generation']).resolve())
-            boundary.write_bytes(b'broken source')
-            with self.assertRaises(duckdb.Error):
-                publish_spatial_analytics(args)
-            self.assertEqual((args.output_root / 'current').resolve(), published)
 
     def test_point_only_flags_and_rarity_sums_conserve_one_unit_per_species(self):
         with tempfile.TemporaryDirectory() as tmp, duckdb.connect() as c:

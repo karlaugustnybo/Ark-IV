@@ -24,7 +24,7 @@ from ark_pipeline.aggregation.metrics import (
 from ark_pipeline.aggregation.pairs import aggregate_sorted_pairs
 from ark_pipeline.builders.fine_metrics import prepare_species
 from ark_pipeline.cli.h3_cover_pilot import COVER_SCHEMA
-from ark_pipeline.cli.spatial_pairs import PAIR_SCHEMA
+from ark_pipeline.cli.spatial_sources import PAIR_SCHEMA
 from ark_pipeline.runtime.provenance import (
     atomic_json,
     code_fingerprint,

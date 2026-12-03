@@ -3,42 +3,40 @@
 For agents using browser or computer control, follow the short
 [IUCN browser-download instructions](03_iucn_browser_download.md).
 
-Ark-IV exposes two data-acquisition commands:
+Ark-IV acquires sources through one command:
 
 ```console
-just download
-just update
+just sources-update
 ```
 
-`just download` bootstraps every missing required source. `just update` checks
-the same complete source set and refreshes only releases that are due. Both
-commands validate existing files before doing anything, so either command is
-safe to rerun. Current files are not downloaded or copied again.
+It walks the required sources in a profile (default `authorized`) and handles
+each stale one. An automatic source is fetched, validated and kept as a new
+version. A manual source is registered when its files are waiting in its
+incoming directory and the run is authorized. A source is current when the
+release the provider names is already retained and its newest version is inside
+its refresh interval, so rerunning is safe and current files are not fetched
+again. Add `--profile NAME` for another profile in `config/data_sources.toml`.
 
-For a read-only check of local source contracts, refresh intervals, and upstream
-release metadata, run:
+For a read-only view of the same staleness, run:
 
 ```console
-just check-sources
+just sources-status --profile authorized
 ```
 
-This does not download archives, register files, or write an action plan. Exit
-code 2 means an input is due, invalid, changed upstream, or its release check
-failed. `current` on a source row describes the local inventory; the separate
-`*-release` rows describe upstream checks. `unchecked` means no IUCN API token
-was available and requires a manual release comparison.
-
-Use `just check-sources --profile taxonomy-review` or `--profile phylogenetic`
-to validate optional source packs as well. New releases of intentionally pinned
-COL XR/OTT inputs are reported as `update-available`; they do not automatically
-advance the pin or block the normal required-source update workflow.
+This downloads nothing and registers nothing. Each row is `current` or `stale`
+with the reason, such as `release 2026-2 is not retained`. Use
+`--profile taxonomy-review` or `--profile phylogenetic` for the optional
+taxonomy packs. A new COL XR or OTT release makes the pinned source stale;
+acquiring it is refused until the catalogue pin is advanced on purpose.
 
 For the complete build through spatial processing, metadata, metrics and map
-tiles, use `just data-build` or `just data-update`. These refresh the species
-crosswalk after acquisition and before spatial pair processing. Preview the steps
-with `just data-build --dry-run`. A missing-file or authorization action returns exit code 2,
-so dependent stages stop. `just data-status` inspects readiness without updating
-anything. See [the complete workflow](01_data_pipeline.md).
+tiles, use `just data-build` (the selected source versions) or `just data-update`
+(which runs `sources-update` first). These refresh the species crosswalk before
+spatial pair processing. Preview the steps with `just data-build --dry-run`. A
+missing-file or authorization action returns exit code 2, so dependent stages
+stop. `just data-status` inspects readiness without updating anything. See
+[the complete workflow](01_data_pipeline.md) and, for the version store, the
+[sources plan](redesign_sources.md).
 
 ## Storage and setup
 
@@ -51,34 +49,35 @@ IUCN_DATA_AUTHORIZED=false
 
 Without configuration, the portable data root is `./data/external`. A complete
 raw acquisition currently needs about 39 GB, while derived map products need
-additional space. The active manifest is
-`$GLOBAL_DATA_ROOT/acquisition/current.json`; immutable source snapshots and
-historical manifests sit below the same acquisition directory.
+additional space. The selected versions are listed in
+`$GLOBAL_DATA_ROOT/acquisition/current.json`; every retained version sits in
+`acquisition/snapshots/<source>/<release>--<sha12>/` with its `version.json`.
 
 ## First download
 
 Run:
 
 ```console
-just download
+just sources-update
 ```
 
-The coordinator downloads missing public sources, including HydroBASINS, GoaT,
-NCBI Taxonomy, and the pinned GBIF Backbone. It then checks the restricted IUCN
+It fetches the public sources, including HydroBASINS, GoaT, NCBI Taxonomy,
+geoBoundaries and the pinned GBIF Backbone. It then checks the restricted IUCN
 sources.
 
 IUCN does not provide a supported bulk spatial API. If authorized files are
-missing, the command creates their exact destination directories and writes:
+missing, the command creates
+`$GLOBAL_DATA_ROOT/acquisition/incoming/<source>/<release>/` and writes:
 
 ```text
 $GLOBAL_DATA_ROOT/acquisition/action-required.json
 ```
 
-That plan contains the configured release, official page, exact filenames,
-download URLs where available, and destination for every outstanding IUCN
-source. The account holder must log into IUCN, accept its terms, submit a
-truthful intended-use statement, and download the files through the official
-website route.
+That plan contains the release, official page, exact provider filenames and
+destination for every outstanding IUCN source; `ark sources checklist SOURCE`
+prints one source's list. The account holder must log into IUCN, accept its
+terms, submit a truthful intended-use statement, and download the files through
+the official website route into that directory.
 
 Keep browser downloads on the large-data disk. The spatial polygon archives
 alone are about 33 GB. Do not commit raw IUCN files or credentials.
@@ -90,74 +89,51 @@ Once the files are present, record the account holder's authorization in
 IUCN_DATA_AUTHORIZED=true
 ```
 
-Then rerun the same command:
-
-```console
-just download
-```
-
-It detects the staged files, validates them, and registers them in place. No
-separate target-listing, registration, or doctor command is needed.
+Then rerun the same command (or pass `--authorized`). It validates the files,
+copies them into a retained version and selects it. Files elsewhere can be
+registered directly with `ark sources register SOURCE --from DIR --authorized`.
 
 ## Updates
 
-Run:
+Rerun `just sources-update`. For each source it:
 
-```console
-just update
-```
+1. Compares the release the provider names with the retained versions. COL XR
+   and OTT read their release listings; geoBoundaries and HydroBASINS compare the
+   provider's current boundary IDs and archive links with the inventory, and a
+   difference becomes a `changed-<sha12>` release that needs inventory review
+   rather than silently selecting new geometry.
+2. Refetches sources whose newest version is older than their interval, such as
+   GoaT and NCBI Taxonomy every 28 days.
+3. Asks the IUCN API for the current Red List version when
+   `IUCN_REDLIST_API_KEY` (or the legacy `IUCN_REDLIST_KEY`) is set. A newer
+   release makes every Red List source stale and lists its files in
+   `action-required.json`. Without a token the configured inventory release is
+   used, so compare it with the published release before changing inventories.
+4. Registers a newly staged authorized IUCN release.
 
-The coordinator:
-
-1. Validates every registered required source.
-2. Skips public sources that are still within their update interval.
-3. Uses HTTP validators when the provider supplies reliable ones.
-4. Compares versioned inventories, such as HydroBASINS v1c, with the registered
-   release and required filenames, refreshing when the release differs or required
-   inventory files are absent from the manifest.
-5. Checks the configured IUCN release against the registered IUCN sources.
-6. Automatically validates and registers a newly staged authorized IUCN
-   release.
-7. Compares live geoBoundaries country release IDs and the HydroBASINS archive
-   links with the configured inventories. Differences require inventory review;
-   they do not silently select new geometry.
-
-If `IUCN_REDLIST_API_KEY` (or the legacy `IUCN_REDLIST_KEY`) is configured,
-`just update` makes one lightweight API version request and compares it with
-every configured Red List tabular/spatial release. Monitoring no longer requires
-fetching the full assessment catalogue. That optional catalogue remains available
-through `sources_acquire update --source iucn-assessment-catalog --root ...`.
-Without a token, the upstream IUCN release is explicitly `unchecked`; the operator
-must compare it with the published release before changing the inventories.
-
-Failed checks and detected release changes stop the update workflow with exit
-code 2 and remain in `action-required.json`, including release-level warnings
-that have no download targets yet. An upstream check does not verify changes to
-archive contents under unchanged URLs/versions, nor does it discover updates to
-the separately pinned IUCN islands geometry or research inputs.
+A failed provider check falls back to the refresh interval when the source has
+one and otherwise reports `action-required`. Anything that needs a person stops
+the command with exit code 2 and stays in `action-required.json`. A release
+check does not verify changed archive contents under unchanged URLs or versions,
+nor does it discover updates to the separately pinned IUCN islands geometry or
+research inputs.
 
 ## Idempotence and failure behavior
 
-Every registered file has a byte size and SHA-256 checksum. Sources can also
-declare column, archive-member, and exact-size requirements. Downloads are
-written to a staging directory first; the active manifest changes only after
-the complete source passes validation.
+Every retained file has a byte size and SHA-256 checksum, and every version is
+named by the hash of its file listing. Sources can also declare column,
+archive-member, and exact-size requirements. Fetches are written to a staging
+directory first; nothing is kept and the selection does not change until the
+complete source passes validation. Retained versions are never overwritten, and
+a store (`--store` or `--cloud-store`) receives each new version plus an index
+entry so another machine can `ark sources pull` it.
 
-Existing inputs are checked for presence, recorded size, and declared source
-contracts before they may be skipped or reused with HTTP validators. Pinned
-checksums are always verified; use `sources_acquire doctor --deep` for a full
-checksum audit. Missing inputs are reacquired without conditional headers;
-damaged immutable snapshots fail rather than being overwritten. A not-modified
-response records a separate check time, preserving the original acquisition date
-and avoiding repeated requests until the next refresh interval.
+`uv run python -m ark_pipeline.cli.sources_acquire doctor --root ... --deep`
+rechecks every selected file's size, checksum and source contract.
 
-Manifest publication merges completed sources under a short filesystem lock.
-Independent acquisitions preserve one another's registrations; competing changes
+Selection updates merge completed sources under a short filesystem lock.
+Independent acquisitions preserve one another's selections; competing changes
 to the same source fail instead of silently replacing the newer selection.
-
-For an isolated, resumable public-source refresh, `sources_acquire update` accepts
-`--staging-root /path/to/private/staging`. Existing staging directories remain
-untouched when a separate root is selected.
 
 Public HTTP transfers retain a small `.download.json` receipt beside partial
 files. Known content lengths must reconcile before validation. A retry resumes
@@ -175,8 +151,8 @@ it does not replace application IUCN identities, existing crosswalk decisions,
 or legacy `gbif_taxon_id` values.
 
 ```console
-just col-download
-just check-sources --profile taxonomy-review
+uv run python -m ark_pipeline.cli.ark sources acquire col-xr --root "$GLOBAL_DATA_ROOT"
+just sources-status --profile taxonomy-review
 just taxonomy-review /private/crosswalk/gbif_review_input.json /private/review/col-xr.json --limit 100
 ```
 
@@ -200,13 +176,13 @@ Freshness checks query ChecklistBank's latest issued `xrelease` for COL source 3
 rather than the rolling `xr_latest` download alias, which can lag a published
 monthly archive. The download directory may reject automated listing requests;
 the public JSON metadata API exposes the release identity independently.
-An unavailable optional COL/OTT release check remains visible in the report but
-does not block required-source acquisition; explicit read-only checks return 2.
+An unavailable COL/OTT release check is reported as an error for that source;
+it does not affect sources in other profiles.
 
 ## OTT freshness and new releases
 
 The optional dated-tree input remains paired with the reviewed **OTT 3.7.3** pin.
-`just check-sources --profile phylogenetic` compares that pin with numeric stable
+`just sources-status --profile phylogenetic` compares that pin with numeric stable
 release directories on the official [OTT download server](https://files.opentreeoflife.org/ott/).
 Draft directory names and the `current/` alias are not used to choose a version.
 
@@ -235,39 +211,21 @@ For IUCN, the configured inventories currently describe Red List 2026-1:
 HydroSHEDS HydroBASINS geometry is a separate public source: standard revision
 v1c, standard and customized-with-lakes archives for all nine regions, levels
 1-12. Its server does not provide useful stable HTTP validators, so its versioned
-inventory is authoritative. Both commands report a complete eighteen-file v1c
-inventory as `current` without network transfer; a nine-file standard-only
-manifest is refreshed at the same provider release.
+inventory is authoritative: the version is current while the provider's archive
+links match it.
 
-Interrupted or invalid downloads never replace a working manifest. Rerunning
-the same command resumes the workflow from its recorded state and reports one
-consolidated status for all required sources.
+Interrupted or invalid downloads never replace a working selection. Rerunning
+the same command resumes from what was kept and reports one consolidated status
+for all required sources.
 
 ## Offline-verifiable acquisition safeguards
 
-The GoaT exporter requests native Red List and sequencing/sample attributes,
-retains field provenance separately from values, and checks unique IDs and a
-stable total before publishing. Page checkpoints include request identity;
-incompatible requests require an explicit restart. Interrupted runs retain
-committed pages and the previously selected output.
-
-When the tree-only and attribute-query totals agree, the exporter first requests
-a lightweight page of taxon IDs, then fetches the full attributes for exactly
-those IDs. This avoids repeating global attribute aggregation for every page.
-Each attribute batch must return exactly the requested IDs in order, with a
-matching total; ignored ID filters, omissions, or changed identity totals abort
-before the page is committed. Different tree/attribute totals retain the original
-filtered traversal. Values, estimates, lineage, provenance, output order, and
-existing compatible checkpoints are preserved. Resumed-run throughput and ETA
-count only rows downloaded in that run.
-
-A live paired sample on 2026-10-27 returned identical result arrays for 9,990
-taxa: the original query took 36.1 seconds, while ID discovery plus the restricted
-attribute query took 16.2 seconds (about 2.2 times faster). Requests ran sequentially
-through Bun on macOS arm64 with gzip; provider cache state was uncontrolled.
-This is a page-sized measurement, not a measured full-refresh runtime. A separate
-172-taxon live export completed through the new two-page path and final count
-validation. Provider implementation: [API ID-set filtering](https://github.com/genomehubs/cli-generator/blob/main/crates/genomehubs-api/src/routes/search.rs).
+GoaT is fetched by its own adapter (`ark_pipeline/sources/goat.py`), which
+requests every attribute GoaT publishes, retains field provenance separately
+from values, and checks unique IDs and a stable total before keeping a version.
+Its pages are checkpointed so an interrupted crawl resumes, and the projection
+the build reads keeps the earlier column contract. The crawl and its measured
+cost are described in [the sources plan](redesign_sources.md).
 
 The optional IUCN catalogue requires exact unique-row reconciliation against a
 stable advertised total for each kingdom. Early empty pages, overshoot, repeated
@@ -278,8 +236,7 @@ reusable under metadata schema 2; legacy completion metadata is refreshed becaus
 it does not prove total reconciliation. Interrupted runs reuse completed pages for
 the same release. Page, catalogue, and metadata writes use independent temporary
 files and atomic replacement, so writers cannot collide on a shared `.part` file.
-Versioned public inventories also check required filenames and expected
-sizes, reusing checksum-verified files when the inventory grows at one release.
+Versioned public inventories also check required filenames and expected sizes.
 
 `sources_fetch_iucn_details` (invoked with `uv run python -m
 ark_pipeline.cli.sources_fetch_iucn_details`) takes `--queue /path/to/queue.json`

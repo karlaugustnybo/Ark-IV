@@ -1,4 +1,4 @@
-import type { ScoreDomain } from '$lib/map/mapBundle';
+import type { ScoreDomain } from '#lib/map/mapBundle.ts';
 
 type BoundaryDomains = Record<string, Record<string, Record<string, ScoreDomain>>>;
 

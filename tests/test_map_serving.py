@@ -14,7 +14,7 @@ import h3
 from ark_pipeline.builders.coarse_cache import export_coarse_snapshot
 from ark_pipeline.cli.map_serving import validate_config
 from ark_pipeline.cli.serving_tiles import build, record_prepared
-from backend.res7_tiles import METRICS, render_tile
+from backend.res7_tiles import METRICS, cells_for_tile, render_tile
 from tests.test_tile_export import prepared_fixture
 
 
@@ -229,7 +229,7 @@ class MapServingTests(unittest.TestCase):
                     payload = json.loads(render_tile(str(parts), z, x, y, system, 1))['cells']
                     with duckdb.connect() as con:
                         expected = con.execute('SELECT ' + ','.join(f'"{m}__{system}"' for m in METRICS) +
-                            ' FROM read_parquet(?) WHERE h3_index=?', [str(recorded.parts_dir / f'base_{h3.get_base_cell_number(cell)}.parquet'), cell]).fetchone()
+                            ' FROM read_parquet(?) WHERE h3_index=?', [str(recorded.parts_dir / f'base_{h3.get_base_cell_number(cell)}.parquet'), cell]).fetchall()[0]
                     actual = next((row[1:] for row in payload if row[0] == cell), None)
                     self.assertEqual(actual, list(expected) if expected[0] > 0 else None)
             source = next(recorded.parts_dir.glob('*.parquet'))
@@ -258,7 +258,7 @@ class MapServingTests(unittest.TestCase):
                     FROM read_parquet(?)""", [str(recorded.species)])
                 connection.execute('CREATE OR REPLACE TABLE SpecSystems AS SELECT * FROM read_parquet(?)', [str(recorded.species_systems)])
                 connection.execute("""CREATE OR REPLACE TABLE H3Res3Species AS SELECT lower(to_hex(h3_cell)) AS h3_index,
-                    list_transform(species_ids, value -> cast(value AS VARCHAR)) AS gbif_ids
+                    list_transform(species_ids, lambda value: cast(value AS VARCHAR)) AS gbif_ids
                     FROM read_parquet(?)""", [str(recorded.h3_root / 'h3_res3_species_global_merged.parquet')])
                 export_parquet(connection, root / 'exports', resolutions=(3,), include_expanded_cell_species=False)
             import pyarrow as pa
@@ -320,3 +320,33 @@ class MapServingTests(unittest.TestCase):
                 self.assertIn(cell, [row[0] for row in included["cells"]])
                 excluded = json.loads(render_tile(str(root), 8, x, y, "all", 1, str(boundary), ("OTHER",)))
                 self.assertEqual(excluded["cells"], [])
+
+    def test_fine_tiles_append_the_systems_gap_columns(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            covered = h3.latlng_to_cell(20, 10, 7)
+            lat, lon = h3.cell_to_latlng(covered)
+            x = int((lon + 180) / 360 * 256)
+            y = int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * 256)
+            base = h3.get_base_cell_number(covered)
+            uncovered = next(cell for cell in cells_for_tile(8, x, y)
+                             if cell != covered and h3.get_base_cell_number(cell) == base)
+            pq.write_table(pa.Table.from_pylist([{"h3_index": cell, **{
+                f"{metric}__{system}": 1 for metric in METRICS
+                for system in ("all", "terrestrial", "freshwater", "marine")}} for cell in (covered, uncovered)]),
+                root / f"base_{base}.parquet")
+            (root / "gap/res7").mkdir(parents=True)
+            pq.write_table(pa.Table.from_pylist([{"h3_index": covered, "gap__marine": 1.23456789, "gap_rr__marine": 0.5,
+                                                  "gap__all": 9.0, "gap_rr__all": 9.0}],
+                                                schema=pa.schema([("h3_index", pa.string()), ("gap__marine", pa.float32()),
+                                                                  ("gap_rr__marine", pa.float32()), ("gap__all", pa.float32()),
+                                                                  ("gap_rr__all", pa.float32())])),
+                           root / f"gap/res7/base_{base}.parquet")
+            plain = {row[0]: row for row in json.loads(render_tile(str(root), 8, x, y, "marine", 1))["cells"]}
+            with_gap = {row[0]: row for row in json.loads(render_tile(
+                str(root), 8, x, y, "marine", 1, gap_dir_string=str(root / "gap"), gap_version="1"))["cells"]}
+            self.assertEqual(len(plain[covered]), 1 + len(METRICS))
+            self.assertEqual(with_gap[covered], [*plain[covered], 1.23457, 0.5])
+            self.assertEqual(with_gap[uncovered][-2:], [None, None])

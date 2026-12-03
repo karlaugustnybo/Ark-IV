@@ -70,11 +70,12 @@
                 ></strong
               >
               <p>
-                Legacy GBIF identifiers supply species-name hotlinks when a unique accepted-species
-                match is available. Crosswalk screening also checks Catalogue of Life XR name
-                concepts and retains the legacy GBIF comparison separately. Their identifiers stay
-                in distinct namespaces; name agreement alone does not authorize genomic-data
-                transfer.
+                Occurrence records for the map's GBIF and combined views, linked to IUCN species by
+                name. Legacy GBIF identifiers supply species-name hotlinks when a unique
+                accepted-species match is available. Crosswalk screening also checks Catalogue of
+                Life XR name concepts and retains the legacy GBIF comparison separately. Their
+                identifiers stay in distinct namespaces; name agreement alone does not authorize
+                genomic-data transfer.
               </p>
             </div>
           </li>
@@ -187,6 +188,28 @@
             </div>
           </div>
         </aside>
+      </div>
+      <div class="section-divider"><span>#</span></div>
+    </section>
+
+    <section class="tutorial-section">
+      <div class="tutorial-subsection layout-single-column is-visible">
+        <div class="about-content">
+          <h2>Ranges and occurrence records</h2>
+          <p>
+            When a data build includes GBIF views, a source button beside the system tabs cycles
+            IUCN ranges, GBIF records, and both combined. A GBIF view counts a species in a cell
+            when at least one filtered record falls inside it. Records GBIF marks as introduced,
+            invasive, naturalised or managed are left out, because IUCN ranges default to native
+            origin. Birds are excluded from every view for now.
+          </p>
+          <p>
+            A GBIF species links to an IUCN species by exact binomial within a kingdom, or by a
+            species-rank synonym in the Catalogue of Life XR whose accepted taxon is the GBIF
+            species. A link is kept only when it is one-to-one; unmatched and ambiguous names stay
+            unmapped, and species without an IUCN range do not appear.
+          </p>
+        </div>
       </div>
       <div class="section-divider"><span>#</span></div>
     </section>
@@ -312,12 +335,11 @@
             >
           </p>
           <p>
-            The map and its cell-detail species list use this bucket score; the main species table
-            offers it as an alternative to unsequenced history. A cell’s priority is the sum across
-            its distinct included species. The normalized view divides that sum by richness,
-            producing mean included-species priority—not area-normalized priority. Weights are
-            adjustable heuristics, not extinction probabilities or an empirically validated
-            allocation model.
+            Choose “Custom weights” to use this bucket score on the map and in the species table;
+            the cell-detail species list always uses it. A cell’s priority is the sum across its
+            distinct included species. The normalized view divides that sum by richness, producing
+            mean included-species priority—not area-normalized priority. Weights are adjustable
+            heuristics, not extinction probabilities or an empirically validated allocation model.
           </p>
         </div>
         <div class="score-table-grid">
@@ -353,11 +375,11 @@
     <section class="tutorial-section">
       <div class="tutorial-subsection layout-single-column is-visible">
         <div class="about-content">
-          <h2>Unsequenced history in the species table</h2>
+          <h2>Phylogenetic gap on the map and in the table</h2>
           <p>
-            The main species table defaults to branch length on a dated tree of life: the millions
-            of years of evolutionary history that sequencing this species would add to what is
-            already represented under the DNA-evidence rule above. That baseline includes samples
+            The map and the species table default to the phylogenetic gap: the millions of years of
+            evolutionary history on a dated tree of life that sequencing a species would add to what
+            is already represented under the DNA-evidence rule above. That baseline includes samples
             and work in progress, so the gap depends on the evidence rule and does not describe
             completed reference genomes alone.
           </p>
@@ -368,9 +390,17 @@
           </p>
           <p>
             Extinction probabilities are the EDGE2 medians per Red List category (CR 0.97, EN 0.49,
-            VU 0.24, NT 0.13, LC 0.06; Data Deficient takes the pooled 0.23). Bucket-weight controls
-            do not change these probabilities. Map colours and cell-detail priorities still use the
-            bucket score above.
+            VU 0.24, NT 0.13, LC 0.06; Data Deficient takes the pooled 0.23). Weight controls do not
+            change these probabilities.
+          </p>
+          <p>
+            Each species takes a fair share of the unsequenced branches above it: a branch is split
+            evenly among the species below it, so a shared stem counts once. A map cell sums its
+            species' shares, and the species table ranks the same shares, so a species' row is its
+            term in the cell colour. Species without a tree placement add nothing, so a low cell can
+            mean missing evidence as well as a small gap. <strong>Range rarity</strong> divides each species'
+            share by its number of mapped cells, so small ranges weigh more; species mapped only from
+            points are left out, because points understate a range.
           </p>
         </div>
         <aside class="deficiency-note" aria-labelledby="gap-bounds">
@@ -380,9 +410,11 @@
               <span class="definition-source">Scored</span><strong>Stored gap</strong>
               <p>
                 A usable scored gap requires a safe tree and genomic identity and a complete local
-                baseline. In the 25 October build, 41% of 115,408 mapped species lacked one. By
-                default, withheld species with a tree placement are ranked at their upper bound,
-                marked ≤; species without a placement stay unscored.
+                baseline. In the 25 October build, 41% of 115,408 mapped species lacked one. Most
+                withheld species simply have no NCBI taxonomy record, which usually means no
+                sequence data but can also hide a synonym. Withheld species with a tree placement
+                are ranked at their upper bound, marked ≤; species without a placement stay
+                unscored.
               </p>
             </div>
             <div>
@@ -390,17 +422,17 @@
               <p>
                 Every species placed on the tree, withheld or not, assumed unsequenced unless it is
                 itself represented. It answers “what does sequencing only this species gain?” and
-                can only overstate the gap. Switch off “Include withheld species” to rank stored
-                gaps only.
+                can only overstate the gap. Choose “Sequencing gain” in the table to rank by it;
+                switch off “Include withheld species” there to rank stored gaps only.
               </p>
             </div>
           </div>
         </aside>
         <p class="about-method-note">
           Marginal gaps cannot be added up: sister species share their unsequenced stem, so a sum
-          counts it once per sister (about 4.5× the true total). A fair share, which splits each
-          shared branch among the species below it, sums correctly and is reserved for a future map
-          layer. Missing values stay unscored.
+          counts it once per sister (about 4.5× the true total). The map therefore sums fair shares,
+          built from the same upper-bound placements, so it can overstate a cell's gap but never
+          counts a branch twice. Missing values stay unscored.
         </p>
       </div>
       <div class="section-divider"><span>#</span></div>
@@ -485,7 +517,8 @@
                 (CC BY 4.0), and
                 <a href="https://www.marineregions.org/sources.php" target="_blank" rel="noreferrer"
                   >Marine Regions World EEZ v12</a
-                > (CC BY 4.0). The basemap retains © OpenStreetMap contributors © CARTO in-map attribution.
+                > (CC BY 4.0). The basemap retains © OpenFreeMap © OpenMapTiles © OpenStreetMap contributors
+                in-map attribution.
               </p>
             </div>
           </li>
@@ -575,10 +608,10 @@
         <div>
           <dt>Robustness</dt>
           <dd>
-            In the 25 October snapshot study, 73% of the default top-5% coarse cells stay in the top
-            5% under at least 95% of 144 specifications without range rarity (Data Deficient weight,
-            DNA measure, taxonomy-transfer eligibility, assessment window). These are half of a
-            288-specification study; range rarity changes the hotspots far more. Geometry and
+            In the 25 October snapshot study, 73% of the bucket score’s top-5% coarse cells stay in
+            the top 5% under at least 95% of 144 specifications without range rarity (Data Deficient
+            weight, DNA measure, taxonomy-transfer eligibility, assessment window). These are half
+            of a 288-specification study; range rarity changes the hotspots far more. Geometry and
             independently measured crosswalk accuracy are outside this grid. See the
             <a href="/research/hotspot-robustness">hotspot robustness study</a>.
           </dd>

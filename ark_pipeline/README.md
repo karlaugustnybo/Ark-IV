@@ -10,21 +10,32 @@ the normal full-build order; implementation files are grouped by responsibility.
 
 ## 01 — Acquire sources
 
-In `cli/`, `sources_sync` coordinates download/update and authorized manual
-registration; `sources_acquire` manages manifests, validation and snapshots.
-`sources_download_adm2`, `sources_download_iucn`, and
-`sources_download_goat.mjs` are provider-specific download helpers.
+`sources/` holds one adapter per kind of source (manual checklist, URL
+download, crawler command, GoaT API) behind the contract in
+`sources/contract.py`, and `sources/versions.py` keeps every acquired version
+in `acquisition/snapshots/<source>/<release>--<sha12>/` plus an append-only
+source index in the store. `ark sources checklist|register|acquire|update|status|pull|adopt`
+(`cli/sources.py`) drives them; see
+[the sources plan](../docs/pipeline/redesign_sources.md).
+
+`ark sources update` acquires every stale automatic source in a profile and
+registers a manual download a person placed in
+`acquisition/incoming/<source>/<release>/` once it validates and the run is
+authorized. Anything left for a person goes to `acquisition/action-required.json`
+and the command exits 2. `cli/sources_acquire.py` keeps the shared manifest,
+validation and download helpers plus `doctor`, which rechecks the selected files.
+`sources_download_adm2` and `sources_download_iucn` are provider helpers.
 
 `sources_fetch_iucn_details` retrieves queued exact-ID evidence into private
 outputs; retrieval never merges taxonomic identities.
 
-Commands: `just download`, `just update`, `just check-sources` (read-only source
-validity and upstream releases), `just data-status` (stage readiness).
+Commands: `just sources-update`, `just sources-status` (read-only staleness per
+source, `--profile NAME` for a profile), `just data-status` (stage readiness).
 
-`just col-download` acquires the separately pinned COL XR archive.
+COL XR is an ordinary pinned source (`ark sources acquire col-xr`).
 `cli/taxonomy_review.py` consumes a bounded matcher review queue and compares
 COL XR with legacy GBIF name concepts. Reports retain separate ID namespaces and
-never authorize crosswalk acceptance or trait transfer. `check-sources --profile
+never authorize crosswalk acceptance or trait transfer. `sources-status --profile
 taxonomy-review` and `--profile phylogenetic` cover the optional taxonomy packs.
 
 ## 02 — Resolve taxonomy
@@ -69,19 +80,25 @@ artifacts or databases. The catalogue-prepared CSVs can be supplied directly to
 
 | Module | Responsibility |
 | --- | --- |
-| `cli/spatial_pairs.py` | Stream ranges/points/basin tables, reuse referenced basin coverage, and generate common H3 pairs |
-| `cli/spatial_aggregate.py` | Resume direct pair-to-species-list aggregation |
+| `covers/rows.py` | Read registered ranges, points and basin tables into cover rows, with exclusions and missing relationships |
+| `covers/build.py` | Cover each source concept once (one IUCN species, one basin) into keyed packs; reuse unchanged units |
+| `covers/assemble.py` | Assemble the incidence matrix `A` from the packs and basin relationships |
+| `matrix/lists.py` | Export `A` as the membership generation the serving builders read |
+| `cli/spatial_sources.py` | Source inspection, `doctor`, geometry workers and HydroBASINS record selection |
 | `cli/spatial_audit.py` | Audit the selected spatial row policy |
 | `cli/spatial_validate.py` | Validate H3 input contracts |
 | `spatial/coverage.py` | Production range/HydroBASINS polygon-to-H3 coverage kernel and profiles |
-| `aggregation/pairs.py` | Streaming sorted-pair deduplication and reduction |
-| `aggregation/species_lists.py` | Validated, resumable species-list publication |
+| `aggregation/pairs.py`, `aggregation/species_lists.py` | Sorted-list reduction and the species-list contract that `matrix/lists.py` publishes |
 
-Commands: `just spatial`, `just data-aggregate`, `just validate-h3`.
+These stages run inside `ark build production`. Commands: `just spatial-doctor`,
+`just validate-h3`.
 
 ## 04 — Build serving artifacts
 
-`cli/serving_prepare.py` orchestrates preparation; `cli/serving_metadata.py`
+`cli/serving_prepare.py` orchestrates preparation. From sources it runs one
+graph, `ark build production` (`graph/production.py`): covers, the matrix, its
+list export, then the builders below as keyed stages, so an interrupted build
+resumes at the first unfinished stage. `cli/serving_metadata.py`
 resolves registered metadata inputs. `cli/boundaries_prepare.py` installs ADM2
 catalogues. The builders are named after their outputs:
 
@@ -103,17 +120,16 @@ provides jurisdiction membership; `spatial/paths.py` resolves boundary assets.
 reconciliation; `cli/reconcile_species_metadata.py` repairs a separate species
 dimension without rebuilding spatial membership or serving outputs.
 
-Commands: `just data-prepare`, `just data-boundaries`, `just global-prepare`.
+Commands: `just data-prepare`, `just data-boundaries`, `just data-build`.
 
-Optional headless enrichment uses `cli/spatial_analytics.py` for versioned range
-counts/areas and requested stewardship/rarity outputs. Repeated
-`--boundary-catalogue framework=GeoJSON` produces jurisdiction memberships from
-mapped cells using the existing tile boundary policy; the main preparation
-command forwards `--spatial-boundary-catalogue`.
+Range counts/areas, jurisdiction memberships and requested stewardship/rarity
+outputs are graph stages: `matrix/zones.py` builds the zone matrices and
+`matrix/analytics.py` computes them from `A`. `builders/spatial_analytics.py`
+keeps the SQL implementation as the reference the tests compare against.
 `cli/phylogenetic_prepare.py` publishes receipt-checked mammal evidence, ED/EDGE and
 default DNA gaps. `cli/analytical_prepare.py` publishes separate coarse/fine
 opportunity presets from retained memberships. `serving_prepare` exposes these
-through `--spatial-analytics`, checked `--phylogenetic` inputs and the optional
+through checked `--phylogenetic` inputs and the optional
 `--phylogenetic-aggregates` stage; legacy pinned input directories also work.
 `cli/dna_prepare.py` and `--dna-evidence` add independently checked species and
 lineage evidence without a tree dependency.
@@ -142,14 +158,51 @@ Command: `just data-tiles` (also included in `just data-build`).
 
 ## 06 — Benchmark and monitor
 
-`cli/benchmark_sample.py` builds the stratified fixture;
-`cli/benchmark_pipeline.py` runs it through the production stages.
+`cli/benchmark_sample.py` builds the stratified fixture; `ark build fixture`
+(`graph/fixture.py`) runs it through the production stages.
 
 `runtime/` contains `resources.py`, `progress.py`, `dashboard.py`,
 `benchmark_estimates.py`, `forecasts.py`, `provenance.py`, and `checkpoints.py`.
 It owns execution support, not data transformations.
 
-Command: `just data-benchmark`.
+Command: `just data-benchmark OUTPUT`.
+
+## Redesign: stage graph and incidence matrix
+
+`graph/` identifies every output by a key (stage, code, environment, declared
+settings, input content hashes) and a content hash, and journals records to a
+build manifest. `graph/production.py` declares the production stages and
+`graph/fixture.py` runs the same stages on the benchmark sample;
+`cli/ark.py` builds, explains, diffs and gates them. `matrix/` stores the
+species × cell incidence matrix by H3 base cell and computes resolution 3,
+zone matrices and spatial analytics as matrix operations. `covers/` runs the
+unchanged coverage kernel per source concept (one IUCN species, one basin),
+stores each unit's cells in packs with an index, reuses units by key, and
+assembles the matrix from them without a global pair sort. The pair-based
+stages are retired; the SQL builder and `export_serving_lists` remain as test
+references. See [redesign progress](../docs/pipeline/redesign_progress.md).
+
+Step 4 adds four small modules. `concepts.py` mints stable ARK species IDs
+across IUCN releases and writes the crosswalk as edges (`ark concepts update`).
+`evidence_states.py` defines the true/false/unknown/withheld vocabulary that the
+species build writes beside each evidence boolean. `licences.py` holds the
+licence classes and the publication check (`ark publish-check`). `decisions.py`
+loads reviewed decisions from `config/decisions/`.
+
+Step 7 adds `occurrences/`. `gbif.py` reads the monthly GBIF Parquet snapshot
+in place, keeps located presences, and writes one wide table row per
+(GBIF taxon, resolution-7 cell) with the counts later filters need.
+`mapping.py` maps GBIF taxa to IUCN species by exact binomial within a kingdom,
+then by one-to-one COL XR synonyms (the snapshot's keys are COL XR taxon IDs),
+leaving ambiguous names unmapped. `presence.py` builds the occurrence matrix
+`G` in `A`'s layout and species dimension, and lists every unresolved taxon with
+its record count. `concordance.py` compares `A` with `G` unit by unit, per
+species and per resolution-3 cell. `footprint.py` tests single records from
+the private record-level table against `A`: a record counts as beyond the range
+only when its whole uncertainty disc misses every range cell (not served). The profile's `[occurrences]` table selects
+the snapshot; see redesign §17.
+
+Command: `just ark`.
 
 For source requirements and configuration, see the
 [ordered pipeline guides](../docs/README.md). Historical tools live in ignored

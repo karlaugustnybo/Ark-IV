@@ -21,7 +21,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
 
-from ark_pipeline.cli.spatial_pairs import DEFAULT_PROFILE, PAIR_SCHEMA, exclusion_reason_values
+from ark_pipeline.cli.spatial_sources import DEFAULT_PROFILE, PAIR_SCHEMA, exclusion_reason_values
 from ark_pipeline.runtime.provenance import (
     atomic_json,
     code_fingerprint,
@@ -198,7 +198,7 @@ def run(fixture: Path, sample_id: int, output: Path, profile_path: Path, base: i
                 [
                     Path(__file__),
                     REPOSITORY_ROOT / "ark_pipeline/spatial/coverage.py",
-                    REPOSITORY_ROOT / "ark_pipeline/cli/spatial_pairs.py",
+                    REPOSITORY_ROOT / "ark_pipeline/cli/spatial_sources.py",
                 ]
             ),
             "runtime": runtime_identity(REPOSITORY_ROOT),

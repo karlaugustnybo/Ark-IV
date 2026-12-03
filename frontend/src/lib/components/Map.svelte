@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { withCoverageProfile } from '$lib/map/coverageProfile';
-  import { ignoresWindowShortcut } from '$lib/map/keyboardShortcuts';
+  import { replaceState } from '$app/navigation';
+  import { withCoverageProfile } from '#lib/map/coverageProfile.ts';
+  import { ignoresWindowShortcut } from '#lib/map/keyboardShortcuts.ts';
   import { onMount, type Snippet } from 'svelte';
   import { get } from 'svelte/store';
-  import { H3HexagonLayer, MVTLayer } from '@deck.gl/geo-layers';
-  import { StableH3HexagonLayer } from '$lib/map/StableH3HexagonLayer';
+  import type { Layer } from '@deck.gl/core';
+  import { MVTLayer } from '@deck.gl/geo-layers';
+  import { SolidPolygonLayer } from '@deck.gl/layers';
+  import { StableH3HexagonLayer } from '#lib/map/StableH3HexagonLayer.ts';
   import { MapboxOverlay } from '@deck.gl/mapbox';
   import {
     FullscreenControl,
@@ -12,12 +15,13 @@
     NavigationControl,
     type StyleSpecification
   } from 'maplibre-gl';
+  import '#lib/map/mapLibreRuntime.ts';
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { PMTiles } from 'pmtiles';
   import { cellToParent, cellToCenterChild } from 'h3-js';
-  import { LoaderCircle } from 'lucide-svelte';
-  import { config } from '$lib/config';
-  import SpeciesHighlight from '$lib/components/SpeciesHighlight.svelte';
+  import LoaderCircle from 'lucide-svelte/icons/loader-circle';
+  import { config } from '#lib/config.ts';
+  import SpeciesHighlight from '#lib/components/SpeciesHighlight.svelte';
   import {
     colourPalette,
     colourScale,
@@ -27,9 +31,13 @@
     resolution,
     selectedH3,
     selectedH3Resolution
-  } from '$lib/stores/map';
-  import { colourPaletteLuts, type ColourPaletteId } from '$lib/map/colourPalettes';
-  import { colourScalePosition } from '$lib/map/colourScales';
+  } from '#lib/stores/map.ts';
+  import {
+    colourPaletteLuts,
+    type ColourPaletteId,
+    type RgbaColour
+  } from '#lib/map/colourPalettes.ts';
+  import { colourScalePosition } from '#lib/map/colourScales.ts';
   import {
     includePassage,
     passageAvailable,
@@ -37,64 +45,67 @@
     speciesHighlight,
     speciesHighlightGradient,
     type SelectedSpecies
-  } from '$lib/stores/species';
-  import { api } from '$lib/api/client';
-  import { weights } from '$lib/stores/weights';
+  } from '#lib/stores/species.ts';
+  import { api } from '#lib/api/client.ts';
+  import { gapLayerAvailable, mapScore, weights, type MapScore } from '#lib/stores/weights.ts';
   import {
     compactMetric,
     compactMetricIndex,
     type CompactCell,
     type CompactMetricName,
     type CompactTile
-  } from '$lib/map/compactTiles';
+  } from '#lib/map/compactTiles.ts';
   import {
     FineTileCoordinator,
     fineTileIndices,
     type FineTileChunk,
     type FineTileIndex,
     type FineTileSource
-  } from '$lib/map/fineTileCoordinator';
-  import type { MapPerformanceMonitor, MapPerformanceResult } from '$lib/map/mapPerformance';
-  import { FineTileRenderQueue, type ResidentFineTileChunk } from '$lib/map/fineTileRenderQueue';
-  import type { MapPerformanceTraceSummary } from '$lib/map/mapPerformanceTrace';
+  } from '#lib/map/fineTileCoordinator.ts';
+  import type { MapPerformanceMonitor, MapPerformanceResult } from '#lib/map/mapPerformance.ts';
+  import { FineTileRenderQueue, type ResidentFineTileChunk } from '#lib/map/fineTileRenderQueue.ts';
+  import type { MapPerformanceTraceSummary } from '#lib/map/mapPerformanceTrace.ts';
   import {
     preloadMapBundle,
     type CoarseSnapshot,
+    type GapLayerDescriptor,
     type MapMetadata,
     type ScoreDomain,
     type TileZoomRange
-  } from '$lib/map/mapBundle';
-  import { resolveMapPick } from '$lib/map/mapPicking';
-  import type { CellSearchSelection } from '$lib/map/cellSearch';
-  import { knowledgeLimitsText, occupancyCaveatText } from '$lib/map/cellCaveats';
+  } from '#lib/map/mapBundle.ts';
+  import { resolveMapPick, type MapPickInfo } from '#lib/map/mapPicking.ts';
+  import { parseCellSearch, type CellSearchSelection } from '#lib/map/cellSearch.ts';
+  import { knowledgeLimitsText, occupancyCaveatText } from '#lib/map/cellCaveats.ts';
   import {
     hasActiveSpatialFilters,
     scoreDomainForItems,
     selectScoreDomain
-  } from '$lib/map/mapDomains';
+  } from '#lib/map/mapDomains.ts';
   import {
     boundaryCollections,
     boundaryFilters,
     loadBoundaryCollection,
     loadBoundaryFrameworks,
-    type BoundaryCollection
-  } from '$lib/stores/boundaries';
+    type BoundaryCollection,
+    type BoundaryFramework
+  } from '#lib/stores/boundaries.ts';
 
   export let toolbar: Snippet | undefined = undefined;
 
-  type MetricValues = {
-    total: number;
-    cr: number;
-    en: number;
-    vu: number;
-    nt: number;
-    dd: number;
-    lc: number;
-    ms: number;
-    mg: number;
-    mf: number;
-    gdd: number;
-  };
+  const tooltipMetricNames = [
+    'total',
+    'cr',
+    'en',
+    'vu',
+    'nt',
+    'dd',
+    'lc',
+    'ms',
+    'mg',
+    'mf',
+    'gdd'
+  ] as const satisfies readonly CompactMetricName[];
+  type MetricValues = Record<(typeof tooltipMetricNames)[number], number>;
   const threatWeightKeys = ['cr', 'en', 'vu', 'nt', 'dd', 'lc'] as const;
   const dnaWeightKeys = ['gdd', 'fam', 'gen', 'sp', 'samp'] as const;
   type TileProperties = Record<string, string | number> & {
@@ -106,8 +117,8 @@
   type Feature = { properties: TileProperties };
   type MapCamera = { longitude: number; latitude: number; zoom: number };
 
-  // Switch when a coarse cell roughly fills the map frame.
-  const RESOLUTION_SWITCH_ZOOM = 9;
+  // Res7 is displayed above this zoom; the canonical zoom-10 trace measures this boundary.
+  const RESOLUTION_SWITCH_ZOOM = 10;
   // Begin before the handoff so the first fine generation is ready while the
   // user is still seeing the global coarse snapshot. The forecast targets the
   // smaller first fine viewport, avoiding a large speculative GPU upload.
@@ -122,15 +133,13 @@
   const SPECIES_DISTRIBUTION_CACHE_SIZE = 12;
   const COARSE_CELL_ELEVATION = 2000;
   const FINE_CELL_ELEVATION = 500;
+  // The selected cell uses the site's dark ink so it never reads as an empty cell.
+  const SELECTED_FILL: RgbaColour = [62, 48, 43, 175];
   // Keep backing-store resolution stable across interaction and settle states.
   const RENDER_PIXEL_RATIO = 2;
-
-  function retinaRasterTileUrl(url: string): string {
-    if (url.includes('{ratio}')) return url.replace('{ratio}', '@2x');
-    return url.replace(/\.(png|jpe?g|webp)(?=\?|$)/i, '@2x.$1');
-  }
-
-  const basemapTileUrl = retinaRasterTileUrl(config.basemapUrl);
+  const OCEAN = '#dce4e9';
+  const LAND = '#f1f0eb';
+  const BORDER = '#b8bdba';
 
   let container: HTMLDivElement;
   let fsWrap: HTMLDivElement;
@@ -141,9 +150,13 @@
   let staticBasemap: GeoJSON.FeatureCollection | null = null;
   let currentResolution: 3 | 7 = 3;
   let currentWeights = get(weights);
+  let currentMapScore: MapScore = get(mapScore);
+  let gapLayer: GapLayerDescriptor | null = null;
   let currentSystem = get(habitatSystem);
   let currentMetricPrefix = metricPrefix(currentSystem);
   let weightedMetrics = compileWeightedMetrics();
+  // Every cached domain and layer trigger keys on the whole score model.
+  let scoreModelKey = JSON.stringify([currentMapScore, currentWeights]);
   let currentNormalizeBySpecies = get(normalizeColoursBySpecies);
   let currentColourPalette = get(colourPalette);
   let currentColourScale = get(colourScale);
@@ -218,6 +231,8 @@
   const staticDomainValues = new Map<string, number>();
   let mapError = '';
   let basemapReady = false;
+  /** Lift the loading cover; set up once the map exists. */
+  let reveal = () => {};
   let subscriptions: Array<() => void> = [];
   const speciesDistributionCache = new Map<
     string,
@@ -231,6 +246,10 @@
   let speciesHighlightRevision = 0;
   let isInteracting = false;
   let boundaryNames: Record<string, Map<string, string>> = {};
+  // Frameworks that list their per-country catalogues (global ADM2, ~10 MB as one
+  // file) load names per country on first hover instead of all at once.
+  let partitionedFrameworks: BoundaryFramework[] = [];
+  const requestedPartitions = new Set<string>();
   let performanceMonitor: MapPerformanceMonitor | null = null;
   let performanceEnabled = false;
   let performanceStatus: 'disabled' | 'idle' | 'recording' | 'complete' = 'disabled';
@@ -282,7 +301,18 @@
     multiplier: number;
   };
 
+  /** The score as weighted metric columns: one gap column, or the bucket weights. */
   function compileWeightedMetrics(): WeightedMetric[] {
+    if (currentMapScore !== 'custom') {
+      return [
+        {
+          property: `${currentMetricPrefix}_${currentMapScore}`,
+          compactName: currentMapScore,
+          compactIndex: compactMetricIndex(currentMapScore),
+          multiplier: 1
+        }
+      ];
+    }
     const compiled: WeightedMetric[] = [];
     for (const threat of threatWeightKeys) {
       for (const dna of dnaWeightKeys) {
@@ -300,9 +330,22 @@
     return compiled;
   }
 
+  function scoreLabel(): string {
+    const name = currentMapScore === 'custom' ? 'Score' : 'Gap';
+    return currentNormalizeBySpecies ? `${name} per species` : name;
+  }
+
+  // Gap values span several magnitudes (range-rarity divides by cell counts).
+  function formatScore(value: number): string {
+    if (currentMapScore === 'custom' || value === 0 || Math.abs(value) >= 100)
+      return value.toFixed(2);
+    return value.toPrecision(3);
+  }
+
   function updateScoreModel() {
     currentMetricPrefix = metricPrefix(currentSystem);
     weightedMetrics = compileWeightedMetrics();
+    scoreModelKey = JSON.stringify([currentMapScore, currentWeights]);
   }
 
   function boundaryCodes(properties: TileProperties, framework: string): string[] {
@@ -313,8 +356,47 @@
       .filter(Boolean);
   }
 
-  function boundaryName(framework: string, code: string): string {
-    return boundaryNames[framework]?.get(code) ?? code;
+  /** Names for a hovered cell's boundary codes. Codes from country-partitioned catalogues
+   * stay hidden until that country's names arrive (requested here). */
+  function cellBoundaryNames(codesFor: (framework: string) => readonly string[]): string[] {
+    for (const framework of partitionedFrameworks) {
+      if (framework.parent_framework && codesFor(framework.id).length) {
+        requestPartitionNames(framework, codesFor(framework.parent_framework));
+      }
+    }
+    return Object.keys(boundaryTileProperties).flatMap((framework) => {
+      const partitioned = partitionedFrameworks.some((item) => item.id === framework);
+      return codesFor(framework).flatMap((code) => {
+        const name = boundaryNames[framework]?.get(code);
+        return name ? [name] : partitioned ? [] : [code];
+      });
+    });
+  }
+
+  function requestPartitionNames(framework: BoundaryFramework, parentCodes: readonly string[]) {
+    const parents = parentCodes.filter(
+      (code) =>
+        framework.available_parent_codes?.includes(code) &&
+        !requestedPartitions.has(`${framework.id}:${code}`)
+    );
+    if (!parents.length) return;
+    for (const code of parents) requestedPartitions.add(`${framework.id}:${code}`);
+    void loadBoundaryCollection(framework.id, parents).catch((reason) => {
+      for (const code of parents) requestedPartitions.delete(`${framework.id}:${code}`);
+      console.error(reason);
+    });
+  }
+
+  // Deck positions the tooltip at the pointer and applies our style afterwards, so this
+  // transform replaces its own. Near the right edge the tooltip shifts left by the pointer's
+  // share of the width, which keeps any tooltip narrower than the map inside it; near the
+  // bottom it opens above the pointer.
+  function tooltipTransform(info: { x: number; y: number }): string {
+    const width = container?.clientWidth || Infinity;
+    const height = container?.clientHeight || Infinity;
+    const shiftX = info.x + 248 > width ? `${-(info.x / width) * 100}%` : '0';
+    const shiftY = info.y + 220 > height && info.y > 220 ? '-100%' : '0';
+    return `translate(${info.x}px, ${info.y}px) translate(${shiftX}, ${shiftY})`;
   }
 
   function escapeTooltipText(value: unknown): string {
@@ -331,45 +413,87 @@
     );
   }
 
-  function isIncluded(properties: TileProperties): boolean {
+  /** The hovered cell's values, whichever of the three cell sources (coarse snapshot index,
+   * compact fine cell, or static MVT feature) produced the pick; null for excluded cells. */
+  function hoveredCell(info: MapPickInfo) {
+    const picked = resolveMapPick(info, coarseSnapshot?.length ?? 0);
+    if (!picked) return null;
+    if (picked.kind === 'coarse') {
+      const index = picked.index;
+      if (!coarseIncluded(index)) return null;
+      return {
+        values: coarseMetrics(index),
+        h3Index: coarseSnapshot?.h3Indexes[index],
+        displayedScore: coarseColourScore(index),
+        rawScore: coarseScore(index),
+        caveatedResolution: 3,
+        boundaryNames: cellBoundaryNames(
+          (framework) => coarseSnapshot?.boundaryCodes(framework, index) ?? []
+        )
+      };
+    }
+    const object = picked.object;
+    if (Array.isArray(object)) {
+      const compact = object as CompactCell;
+      return {
+        values: compactMetrics(compact),
+        h3Index: compact[0],
+        displayedScore: compactColourScore(compact),
+        rawScore: compactScore(compact),
+        caveatedResolution: 7,
+        boundaryNames: [] as string[]
+      };
+    }
+    const properties = (object as { properties?: TileProperties } | null)?.properties;
+    if (!properties || !isIncluded(properties)) return null;
+    const resolution = Number(properties.resolution);
+    return {
+      values: metrics(properties),
+      h3Index: properties.h3_index,
+      displayedScore: colourScore(properties),
+      rawScore: score(properties),
+      caveatedResolution: Number.isFinite(resolution) ? resolution : currentResolution,
+      boundaryNames: cellBoundaryNames((framework) => boundaryCodes(properties, framework))
+    };
+  }
+
+  // Each cell source (static MVT properties, compact fine cell, coarse snapshot index) has its
+  // own accessors below; these helpers hold the logic they share.
+  function matchesBoundaryFilters(codesFor: (framework: string) => readonly string[]): boolean {
     return Object.entries(currentBoundaryFilters).every(([framework, selected]) => {
       if (!selected.length) return true;
-      const memberships = new Set(boundaryCodes(properties, framework));
+      const memberships = new Set(codesFor(framework));
       return selected.some((code) => memberships.has(code));
     });
   }
 
+  function metricValues(value: (name: CompactMetricName) => number): MetricValues {
+    return Object.fromEntries(
+      tooltipMetricNames.map((name) => [name, value(name)])
+    ) as MetricValues;
+  }
+
+  function normalizedScore(rawScore: number, speciesCount: number): number {
+    return currentNormalizeBySpecies && speciesCount > 0 ? rawScore / speciesCount : rawScore;
+  }
+
+  /** Dims non-matching cells while a species highlight is active. */
+  function highlightColour(normal: RgbaColour, matches: () => boolean): RgbaColour {
+    if (!currentSpecies || !speciesHighlightReady) return normal;
+    if (!matches()) return [normal[0], normal[1], normal[2], Math.round(cellAlpha * 0.28)];
+    return currentSpeciesGradient ? normal : [0, 140, 255, cellAlpha];
+  }
+
+  function isIncluded(properties: TileProperties): boolean {
+    return matchesBoundaryFilters((framework) => boundaryCodes(properties, framework));
+  }
+
   function metrics(properties: TileProperties): MetricValues {
-    const value = (name: string) => Number(properties[`${currentMetricPrefix}_${name}`] ?? 0);
-    return {
-      total: value('total'),
-      cr: value('cr'),
-      en: value('en'),
-      vu: value('vu'),
-      nt: value('nt'),
-      dd: value('dd'),
-      lc: value('lc'),
-      ms: value('ms'),
-      mg: value('mg'),
-      mf: value('mf'),
-      gdd: value('gdd')
-    };
+    return metricValues((name) => Number(properties[`${currentMetricPrefix}_${name}`] ?? 0));
   }
 
   function compactMetrics(cell: CompactCell): MetricValues {
-    return {
-      total: compactMetric(cell, 'total'),
-      cr: compactMetric(cell, 'cr'),
-      en: compactMetric(cell, 'en'),
-      vu: compactMetric(cell, 'vu'),
-      nt: compactMetric(cell, 'nt'),
-      dd: compactMetric(cell, 'dd'),
-      lc: compactMetric(cell, 'lc'),
-      ms: compactMetric(cell, 'ms'),
-      mg: compactMetric(cell, 'mg'),
-      mf: compactMetric(cell, 'mf'),
-      gdd: compactMetric(cell, 'gdd')
-    };
+    return metricValues((name) => compactMetric(cell, name));
   }
 
   function score(properties: TileProperties): number {
@@ -393,19 +517,7 @@
   }
 
   function coarseMetrics(index: number): MetricValues {
-    return {
-      total: coarseMetric(index, 'total'),
-      cr: coarseMetric(index, 'cr'),
-      en: coarseMetric(index, 'en'),
-      vu: coarseMetric(index, 'vu'),
-      nt: coarseMetric(index, 'nt'),
-      dd: coarseMetric(index, 'dd'),
-      lc: coarseMetric(index, 'lc'),
-      ms: coarseMetric(index, 'ms'),
-      mg: coarseMetric(index, 'mg'),
-      mf: coarseMetric(index, 'mf'),
-      gdd: coarseMetric(index, 'gdd')
-    };
+    return metricValues((name) => coarseMetric(index, name));
   }
 
   function coarseScore(index: number): number {
@@ -417,15 +529,12 @@
   }
 
   function coarseIncluded(index: number): boolean {
-    if (!coarseSnapshot) return false;
-    return Object.entries(currentBoundaryFilters).every(([framework, selected]) => {
-      if (!selected.length) return true;
-      const memberships = new Set(coarseSnapshot?.boundaryCodes(framework, index) ?? []);
-      return selected.some((code) => memberships.has(code));
-    });
+    const snapshot = coarseSnapshot;
+    if (!snapshot) return false;
+    return matchesBoundaryFilters((framework) => snapshot.boundaryCodes(framework, index) ?? []);
   }
 
-  function paletteColour(normalized: number): [number, number, number, number] {
+  function paletteColour(normalized: number): RgbaColour {
     const colours = colourPaletteLuts[currentColourPalette];
     const [red, green, blue] = colours[Math.round(Math.min(1, Math.max(0, normalized)) * 255)];
     return [red, green, blue, cellAlpha];
@@ -434,7 +543,7 @@
   function scaleColour(
     value: number,
     domain: ScoreDomain = { min: domainMin, max: domainMax }
-  ): [number, number, number, number] {
+  ): RgbaColour {
     return paletteColour(
       colourScalePosition(value, domain, currentColourScale, classificationBreaks)
     );
@@ -447,7 +556,7 @@
     const key = JSON.stringify([
       currentSystem,
       currentNormalizeBySpecies,
-      currentWeights,
+      scoreModelKey,
       currentBoundaryFilters,
       currentColourScale.classes
     ]);
@@ -491,21 +600,18 @@
   }
 
   function colourScore(properties: TileProperties): number {
-    const rawScore = score(properties);
-    const speciesCount = Number(properties[`${currentMetricPrefix}_total`] ?? 0);
-    return currentNormalizeBySpecies && speciesCount > 0 ? rawScore / speciesCount : rawScore;
+    return normalizedScore(
+      score(properties),
+      Number(properties[`${currentMetricPrefix}_total`] ?? 0)
+    );
   }
 
   function compactColourScore(cell: CompactCell): number {
-    const rawScore = compactScore(cell);
-    const speciesCount = compactMetric(cell, 'total');
-    return currentNormalizeBySpecies && speciesCount > 0 ? rawScore / speciesCount : rawScore;
+    return normalizedScore(compactScore(cell), compactMetric(cell, 'total'));
   }
 
   function coarseColourScore(index: number): number {
-    const rawScore = coarseScore(index);
-    const speciesCount = coarseMetric(index, 'total');
-    return currentNormalizeBySpecies && speciesCount > 0 ? rawScore / speciesCount : rawScore;
+    return normalizedScore(coarseScore(index), coarseMetric(index, 'total'));
   }
 
   function isSpeciesMatch(properties: TileProperties): boolean {
@@ -523,15 +629,11 @@
     return false;
   }
 
-  function fillColor(properties: TileProperties): [number, number, number, number] {
+  function fillColor(properties: TileProperties): RgbaColour {
     if (!isIncluded(properties)) return [0, 0, 0, 0];
     const value = colourScore(properties);
     recordStaticDomainValue(properties, value);
-    const normal = scaleColour(value);
-    if (!currentSpecies || !speciesHighlightReady) return normal;
-    if (!isSpeciesMatch(properties))
-      return [normal[0], normal[1], normal[2], Math.round(cellAlpha * 0.28)];
-    return currentSpeciesGradient ? normal : [0, 140, 255, cellAlpha];
+    return highlightColour(scaleColour(value), () => isSpeciesMatch(properties));
   }
 
   function isCompactSpeciesMatch(cell: CompactCell): boolean {
@@ -544,16 +646,10 @@
     }
   }
 
-  function compactFillColor(
-    cell: CompactCell,
-    domain: ScoreDomain
-  ): [number, number, number, number] {
-    const value = compactColourScore(cell);
-    const normal = scaleColour(value, domain);
-    if (!currentSpecies || !speciesHighlightReady) return normal;
-    if (!isCompactSpeciesMatch(cell))
-      return [normal[0], normal[1], normal[2], Math.round(cellAlpha * 0.28)];
-    return currentSpeciesGradient ? normal : [0, 140, 255, cellAlpha];
+  function compactFillColor(cell: CompactCell, domain: ScoreDomain): RgbaColour {
+    return highlightColour(scaleColour(compactColourScore(cell), domain), () =>
+      isCompactSpeciesMatch(cell)
+    );
   }
 
   function coarseSpeciesMatch(index: number): boolean {
@@ -561,14 +657,11 @@
     return matchingSpeciesCells.has(coarseSnapshot.h3Indexes[index]);
   }
 
-  function coarseFillColor(index: number, domain: ScoreDomain): [number, number, number, number] {
+  function coarseFillColor(index: number, domain: ScoreDomain): RgbaColour {
     if (!coarseIncluded(index)) return [0, 0, 0, 0];
-    const value = coarseColourScore(index);
-    const normal = scaleColour(value, domain);
-    if (!currentSpecies || !speciesHighlightReady) return normal;
-    if (!coarseSpeciesMatch(index))
-      return [normal[0], normal[1], normal[2], Math.round(cellAlpha * 0.28)];
-    return currentSpeciesGradient ? normal : [0, 140, 255, cellAlpha];
+    return highlightColour(scaleColour(coarseColourScore(index), domain), () =>
+      coarseSpeciesMatch(index)
+    );
   }
 
   function applyScoreDomain(domain: ScoreDomain): boolean {
@@ -590,7 +683,7 @@
     const key = JSON.stringify([
       currentSystem,
       currentNormalizeBySpecies,
-      currentWeights,
+      scoreModelKey,
       currentBoundaryFilters
     ]);
     if (cellResolution === 3 && coarseSnapshot) {
@@ -620,19 +713,36 @@
     return undefined;
   }
 
-  function layerScoreDomain(cellResolution: 3 | 7): ScoreDomain {
-    return (
-      renderedScoreDomain(cellResolution) ??
-      selectScoreDomain({
-        system: currentSystem,
+  /**
+   * The precomputed domain for the current score. The gap layer has no
+   * per-boundary domains, so a filtered gap view falls back to its global
+   * domain until rendered cells provide an exact one.
+   */
+  function metadataScoreDomain(system: string): ScoreDomain {
+    if (currentMapScore !== 'custom' && gapLayer) {
+      return selectScoreDomain({
+        system,
         normalizeBySpecies: currentNormalizeBySpecies,
-        filters: currentBoundaryFilters,
-        scoreDomains,
-        normalizedScoreDomains,
-        boundaryScoreDomains,
-        normalizedBoundaryScoreDomains
-      })
-    );
+        filters: {},
+        scoreDomains: gapLayer.score_domains[currentMapScore],
+        normalizedScoreDomains: gapLayer.species_normalized_score_domains[currentMapScore],
+        boundaryScoreDomains: {},
+        normalizedBoundaryScoreDomains: {}
+      });
+    }
+    return selectScoreDomain({
+      system,
+      normalizeBySpecies: currentNormalizeBySpecies,
+      filters: currentBoundaryFilters,
+      scoreDomains,
+      normalizedScoreDomains,
+      boundaryScoreDomains,
+      normalizedBoundaryScoreDomains
+    });
+  }
+
+  function layerScoreDomain(cellResolution: 3 | 7): ScoreDomain {
+    return renderedScoreDomain(cellResolution) ?? metadataScoreDomain(currentSystem);
   }
 
   function resetStaticDomainCollection() {
@@ -672,16 +782,7 @@
       applyScoreDomain(renderedDomain);
       return;
     }
-    const metadataDomain = selectScoreDomain({
-      system,
-      normalizeBySpecies: currentNormalizeBySpecies,
-      filters: currentBoundaryFilters,
-      scoreDomains,
-      normalizedScoreDomains,
-      boundaryScoreDomains,
-      normalizedBoundaryScoreDomains
-    });
-    applyScoreDomain(metadataDomain);
+    applyScoreDomain(metadataScoreDomain(system));
     resetStaticDomainCollection();
   }
 
@@ -741,7 +842,7 @@
       highlightColor: [255, 255, 255, cellAlpha],
       uniqueIdProperty: 'h3_index',
       highlightedFeatureId: selected,
-      loadOptions: { fetch: pmtilesFetch as any, mvt: { layers: [layerName] } },
+      loadOptions: { fetch: pmtilesFetch, mvt: { layers: [layerName] } },
       filled: true,
       stroked: false,
       extruded: true,
@@ -759,13 +860,13 @@
           classificationRevision,
           speciesHighlightRevision,
           staticDomainGeneration,
-          JSON.stringify(currentWeights),
+          scoreModelKey,
           JSON.stringify(currentBoundaryFilters)
         ]
       },
       onViewportLoad: cellResolution === 7 ? markStaticFineViewportReady : undefined,
       onTileError: cellResolution === 7 ? handleFineTileError : () => {},
-      onClick: ({ object }: any) => {
+      onClick: ({ object }) => {
         if (object?.properties && isIncluded(object.properties)) selectFeature(object);
       }
     });
@@ -802,10 +903,10 @@
   }
 
   function hasCurrentFineCommit(): boolean {
-    // Keep the last complete fine generation visible while the next camera
-    // generation loads. Coverage readiness is tracked separately for
-    // diagnostics; using it as a visibility switch caused res3 to flash on
-    // every sufficiently large pan.
+    // A committed generation for the current filtered source exists. Layer
+    // visibility uses this; whether res7 is displayed at all follows
+    // viewport coverage in `syncDisplayedResolution`, which the rendered
+    // two-tile guard keeps true during ordinary pans.
     return fineViewportReady && committedFineSource === fineTileSource().key;
   }
 
@@ -897,14 +998,23 @@
     const requested = resolutionForZoom(liveZoom);
     if (dynamicResolution7 && requested === 7) {
       fineCoverageReady = hasRenderedFineCoverage(fineViewport(liveCamera), fineTileSource());
+    } else if (dynamicResolution7 && liveZoom >= RESOLUTION_PRELOAD_ZOOM) {
+      // Below the switch, readiness means the forecast first fine viewport
+      // (the one `scheduleFineTiles` warms) is rendered and can be shown.
+      fineCoverageReady = hasRenderedFineCoverage(
+        fineViewport({ ...liveCamera, zoom: INITIAL_FINE_ZOOM }, false),
+        fineTileSource()
+      );
     }
     // The displayed resolution follows rendered coverage, not the zoom intent.
-    // Keep the complete global layer until every visible fine tile is warm.
+    // Res7 is shown only while its rendered tiles cover the live viewport;
+    // otherwise the complete global res3 layer is shown. The two-tile guard
+    // keeps ordinary pans covered, so this fallback fires only when the
+    // camera outruns it (for example a fast zoom-out past the switch), where
+    // a coarse frame is better than exposed holes.
     const next =
       requested === 7 &&
-      !(dynamicResolution7
-        ? fineCoverageReady || (currentResolution === 7 && hasCurrentFineCommit())
-        : fineViewportReady) &&
+      !(dynamicResolution7 ? fineCoverageReady : fineViewportReady) &&
       availableResolutions.includes(3)
         ? 3
         : requested;
@@ -928,10 +1038,13 @@
     );
   }
 
-  function selectFeature(object: any) {
-    const h3Index = Array.isArray(object) ? object[0] : object?.properties?.h3_index;
+  /** Selects a picked static-tile feature or compact fine cell (always resolution 7). */
+  function selectFeature(object: CompactCell | Feature | null | undefined) {
+    if (!object) return;
+    const compact = Array.isArray(object);
+    const h3Index = compact ? object[0] : object.properties.h3_index;
     if (!h3Index) return;
-    const selectedResolution = Array.isArray(object) ? 7 : Number(object.properties.resolution);
+    const selectedResolution = compact ? 7 : Number(object.properties.resolution);
     if (selectedResolution === 3 || selectedResolution === 7) {
       resolution.set(selectedResolution);
       selectedH3Resolution.set(selectedResolution);
@@ -983,6 +1096,24 @@
     return null;
   }
 
+  // `?cell=<h3>` makes a selected cell shareable: it is opened once the basemap is ready and
+  // then kept in sync with the selection without adding history entries.
+  let cellUrlReady = false;
+  function openSharedCell() {
+    const shared = new URL(location.href).searchParams.get('cell');
+    const parsed = shared ? parseCellSearch(shared) : null;
+    if (parsed?.ok) handleCellSearch(parsed);
+    cellUrlReady = true;
+    writeCellUrl(currentSelected);
+  }
+  function writeCellUrl(selected: string | null) {
+    const url = new URL(location.href);
+    if ((url.searchParams.get('cell') ?? null) === selected) return;
+    if (selected) url.searchParams.set('cell', selected);
+    else url.searchParams.delete('cell');
+    replaceState(url, {});
+  }
+
   function selectedForResolution(cellResolution: 3 | 7): string | null {
     if (!currentSelected || !currentSelectedResolution) return null;
     if (currentSelectedResolution === cellResolution) return currentSelected;
@@ -998,26 +1129,32 @@
     // the res7 threshold must not recolour the entire global res3 snapshot.
     const domain = layerScoreDomain(3);
     const isCoarseFallback = currentResolution === 7 && !hasFineDisplayCommit();
-    return new H3HexagonLayer<number>({
+    const { geometry } = coarseSnapshot;
+    return new SolidPolygonLayer({
       id: 'priorities-res3-global',
-      data: coarseSnapshot.indices,
+      // Exact H3 polygons, pre-tessellated off the main thread, avoid MVT tile
+      // edges and shared-mesh distortion at the antimeridian.
+      data: {
+        length: coarseSnapshot.length,
+        startIndices: geometry.startIndices,
+        attributes: {
+          getPolygon: { value: geometry.positions, size: 2 },
+          indices: geometry.indices
+        }
+      },
+      _normalize: false,
+      _windingOrder: 'CCW',
+      positionFormat: 'XY',
       visible: currentResolution === 3 || isCoarseFallback,
-      getHexagon: (index) => coarseSnapshot?.h3Indexes[index] ?? '',
-      // Exact polygons avoid MVT tile edges and shared-mesh distortion at
-      // the antimeridian.
-      highPrecision: true,
-      wrapLongitude: false,
-      coverage: 1,
       filled: true,
-      stroked: false,
       extruded: true,
       getElevation: COARSE_CELL_ELEVATION,
       pickable: true,
       autoHighlight: Object.keys(currentBoundaryFilters).length === 0,
       highlightColor: [255, 255, 255, cellAlpha],
-      getFillColor: (index) =>
+      getFillColor: (_: unknown, { index }: { index: number }) =>
         coarseSnapshot?.h3Indexes[index] === selected
-          ? [255, 255, 255, Math.min(255, Math.round(cellAlpha * 2.2))]
+          ? SELECTED_FILL
           : coarseFillColor(index, domain),
       updateTriggers: {
         getFillColor: [
@@ -1031,11 +1168,11 @@
           classificationRevision,
           selected,
           speciesHighlightRevision,
-          JSON.stringify(currentWeights),
+          scoreModelKey,
           JSON.stringify(currentBoundaryFilters)
         ]
       },
-      onClick: (info: any) => {
+      onClick: (info) => {
         const picked = resolveMapPick(info, coarseSnapshot?.length ?? 0);
         if (picked?.kind === 'coarse') selectCoarseFeature(picked.index);
       }
@@ -1055,20 +1192,13 @@
       visible,
       pickable: visible,
       autoHighlight: true,
-      highlightColor: [255, 255, 255, cellAlpha] as [number, number, number, number],
+      highlightColor: [255, 255, 255, cellAlpha] as RgbaColour,
       filled: true,
       stroked: false,
       extruded: true,
       getElevation: FINE_CELL_ELEVATION,
       getFillColor: (cell: CompactCell) =>
-        cell[0] === selected
-          ? ([255, 255, 255, Math.min(255, Math.round(cellAlpha * 2.2))] as [
-              number,
-              number,
-              number,
-              number
-            ])
-          : compactFillColor(cell, domain),
+        cell[0] === selected ? SELECTED_FILL : compactFillColor(cell, domain),
       updateTriggers: {
         getFillColor: [
           domain.min,
@@ -1081,10 +1211,10 @@
           classificationRevision,
           selected,
           speciesHighlightRevision,
-          JSON.stringify(currentWeights)
+          scoreModelKey
         ]
       },
-      onClick: ({ object }: any) => selectFeature(object),
+      onClick: ({ object }) => selectFeature(object),
       getHexagon: (cell) => cell[0],
       highPrecision: false,
       centerHexagon: chunk.cells[0][0],
@@ -1097,6 +1227,8 @@
   }
 
   function basemapStyle(): StyleSpecification {
+    // Static countries render immediately; the label-free OpenMapTiles vector
+    // layers refine coastlines, rivers, roads and borders as the user zooms.
     return {
       version: 8,
       sources: {
@@ -1104,66 +1236,113 @@
           type: 'geojson',
           data: staticBasemap as GeoJSON.FeatureCollection
         },
-        carto: {
-          type: 'raster',
-          tiles: [basemapTileUrl],
-          tileSize: 256,
-          minzoom: 0,
-          maxzoom: 20,
-          attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+        basemap: {
+          type: 'vector',
+          url: config.basemapUrl,
+          attribution:
+            '&copy; <a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
         }
       },
       layers: [
-        {
-          id: 'ocean-background',
-          type: 'background',
-          paint: { 'background-color': '#dce4e9' }
-        },
+        { id: 'ocean-background', type: 'background', paint: { 'background-color': OCEAN } },
         {
           id: 'country-fill',
           type: 'fill',
           source: 'countries',
-          paint: { 'fill-color': '#f1f0eb', 'fill-opacity': 1 }
+          paint: { 'fill-color': LAND, 'fill-opacity': 1 }
+        },
+        {
+          id: 'water',
+          type: 'fill',
+          source: 'basemap',
+          'source-layer': 'water',
+          filter: ['!=', ['get', 'brunnel'], 'tunnel'],
+          paint: { 'fill-color': OCEAN }
+        },
+        {
+          id: 'ice',
+          type: 'fill',
+          source: 'basemap',
+          'source-layer': 'landcover',
+          filter: ['in', ['get', 'subclass'], ['literal', ['glacier', 'ice_shelf']]],
+          paint: { 'fill-color': '#f8f8f5', 'fill-opacity': 0.8 }
+        },
+        {
+          id: 'waterway',
+          type: 'line',
+          source: 'basemap',
+          'source-layer': 'waterway',
+          minzoom: 6,
+          paint: {
+            'line-color': OCEAN,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.4, 12, 1.4]
+          }
+        },
+        {
+          id: 'roads',
+          type: 'line',
+          source: 'basemap',
+          'source-layer': 'transportation',
+          minzoom: 6,
+          filter: [
+            'in',
+            ['get', 'class'],
+            ['literal', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor']]
+          ],
+          paint: {
+            'line-color': '#e2e0d8',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.4, 14, 2]
+          }
         },
         {
           id: 'country-boundaries',
           type: 'line',
           source: 'countries',
+          maxzoom: 5,
           paint: {
-            'line-color': '#b8bdba',
+            'line-color': BORDER,
             'line-opacity': 0.72,
-            'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.35, 8, 0.8]
+            'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.35, 5, 0.6]
           }
         },
         {
-          id: 'carto-light',
-          type: 'raster',
-          source: 'carto',
+          id: 'boundaries',
+          type: 'line',
+          source: 'basemap',
+          'source-layer': 'boundary',
+          minzoom: 5,
+          filter: ['all', ['<=', ['get', 'admin_level'], 4], ['!=', ['get', 'maritime'], 1]],
           paint: {
-            'raster-opacity': 1,
-            'raster-fade-duration': 220,
-            'raster-resampling': 'linear'
+            'line-color': BORDER,
+            'line-opacity': 0.8,
+            'line-dasharray': [
+              'case',
+              ['>', ['get', 'admin_level'], 2],
+              ['literal', [2, 2]],
+              ['literal', [1, 0]]
+            ],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.6, 12, 1.2]
           }
         }
       ]
     };
   }
 
-  function layers() {
-    const priorities = availableResolutions
+  function layers(): Layer[] {
+    const priorities: Layer[] = availableResolutions
       .filter((cellResolution) => cellResolution !== 3 || !coarseSnapshot)
       .filter((cellResolution) => cellResolution === 3 || !dynamicResolution7)
       .map((cellResolution) =>
         priorityLayer(cellResolution, selectedForResolution(cellResolution))
       );
     const coarse = coarseResolution3Layer(selectedForResolution(3));
-    if (coarse) priorities.unshift(coarse as any);
+    if (coarse) priorities.unshift(coarse);
     if (dynamicResolution7 && availableResolutions.includes(7)) {
-      if (fineWarmupChunk) priorities.push(dynamicResolution7Layer(null, fineWarmupChunk) as any);
+      if (fineWarmupChunk) priorities.push(dynamicResolution7Layer(null, fineWarmupChunk));
       priorities.push(
         ...(fineTileRenderQueue?.chunks ?? [])
           .filter((chunk) => chunk.cells.length > 0)
-          .map((chunk) => dynamicResolution7Layer(selectedForResolution(7), chunk) as any)
+          .map((chunk) => dynamicResolution7Layer(selectedForResolution(7), chunk))
       );
     }
     return priorities;
@@ -1217,7 +1396,7 @@
       return;
     }
     speciesHighlight.set({ status: 'loading', count: 0, resolution: 3 });
-    const cacheKey = `${species.gbif_accepted_id}:${currentResolution}:${get(includePassage)}`;
+    const cacheKey = `${species.ark_id}:${currentResolution}:${get(includePassage)}`;
     const cached = speciesDistributionCache.get(cacheKey);
     if (cached) {
       speciesDistributionCache.delete(cacheKey);
@@ -1229,7 +1408,7 @@
     speciesAbortController = controller;
     try {
       const response = await api.speciesCells(
-        species.gbif_accepted_id,
+        species.ark_id,
         currentResolution,
         controller.signal,
         get(includePassage)
@@ -1267,8 +1446,9 @@
       return;
     }
     if (event.key.toLowerCase() === 'f') {
-      if (document.fullscreenElement) document.exitFullscreen();
-      else fsWrap?.requestFullscreen();
+      // iPhone Safari has no element fullscreen; the control button falls back there.
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else fsWrap?.requestFullscreen?.().catch(() => {});
       return;
     }
     const systems = { '1': '', '2': 'Terrestrial', '3': 'Freshwater', '4': 'Marine' } as const;
@@ -1281,24 +1461,16 @@
     let resizeObserver: ResizeObserver | undefined;
     let resizeFrame: number | undefined;
     async function initialize() {
-      const [frameworks, bundle] = await Promise.all([
-        loadBoundaryFrameworks().catch((reason) => {
-          console.error(reason);
-          return [];
-        }),
-        preloadMapBundle()
-      ]);
-      if (disposed) return;
-      await Promise.all(
-        frameworks
-          .filter(
-            (framework) =>
-              framework.status === 'ready' && Boolean(framework.catalog_url ?? framework.data_url)
-          )
-          .map((framework) =>
-            loadBoundaryCollection(framework.id).catch((reason) => console.error(reason))
-          )
-      );
+      // Boundary names only label tooltips and filters (codes stand in until
+      // they arrive), so their catalogues load after the first frame.
+      const frameworksReady = loadBoundaryFrameworks().catch((reason) => {
+        console.error(reason);
+        return [];
+      });
+      const bundle = await preloadMapBundle();
+      // A warm bundle resolves within the navigation task; let the page shell
+      // and its loading state paint before the map's synchronous setup.
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
       if (disposed) return;
       const metadata: MapMetadata = bundle.metadata;
       coarseSnapshot = bundle.coarseSnapshot;
@@ -1340,6 +1512,10 @@
         availableResolutions.includes(7) && !(metadata.complete_resolutions ?? []).includes(7);
       dynamicResolution7 = metadata.res7_delivery === 'dynamic-h3-v1';
       dynamicTileVersion = metadata.res7_coverage_version ?? metadata.tile_schema_version ?? 0;
+      // Gap scores reach the map only through the coarse snapshot and dynamic
+      // fine tiles; static PMTiles carry bucket counts alone.
+      gapLayer = metadata.gap && coarseSnapshot && dynamicResolution7 ? metadata.gap : null;
+      gapLayerAvailable.set(Boolean(gapLayer));
       currentResolution = availableResolutions.includes(3) ? 3 : availableResolutions[0];
       resolution.set(currentResolution);
       useSystemDomain(currentSystem);
@@ -1409,8 +1585,7 @@
         minZoom: -2,
         maxZoom: 19,
         renderWorldCopies: true,
-        // CARTO parents remain in place until their children have faded in.
-        // A generous cache makes quick zoom reversals reuse decoded imagery.
+        // A generous cache makes quick zoom reversals reuse decoded tiles.
         fadeDuration: 220,
         maxTileCacheZoomLevels: 12,
         refreshExpiredTiles: false,
@@ -1435,9 +1610,16 @@
         // Let mouse events pass through the overlay to MapLibre's canvas.
         // MapboxOverlay forwards MapLibre's mousedown/drag events to deck for
         // picking, so deck does not need direct pointer hit-testing.
-        style: { pointerEvents: 'none' } as any,
-        touchAction: 'auto' as any,
+        style: { pointerEvents: 'none' },
+        // deck.gl's type omits 'auto', which keeps native page scrolling on touch.
+        touchAction: 'auto' as 'none',
         useDevicePixels: RENDER_PIXEL_RATIO,
+        // Reveal with the first frame of global cells. The bundled countries and
+        // remote basemap tiles fill in beneath them instead of gating the reveal.
+        // Without a coarse snapshot, tiles stream in and idle reveals instead.
+        onAfterRender: () => {
+          if (coarseSnapshot) reveal();
+        },
         layers: layers(),
         layerFilter: ({ layer, isPicking }) => {
           if (
@@ -1452,79 +1634,17 @@
           }
           return true;
         },
-        getTooltip: (info: any) => {
-          const picked = resolveMapPick(info, coarseSnapshot?.length ?? 0);
-          if (!picked) return null;
-          const coarseIndex = picked.kind === 'coarse' ? picked.index : null;
-          const object = picked.kind === 'object' ? (picked.object as any) : null;
-          const compact = Array.isArray(object) ? (object as CompactCell) : null;
-          if (coarseIndex !== null && !coarseIncluded(coarseIndex)) return null;
-          if (
-            coarseIndex === null &&
-            !compact &&
-            (!object.properties || !isIncluded(object.properties))
-          )
-            return null;
-          const values =
-            coarseIndex !== null
-              ? coarseMetrics(coarseIndex)
-              : compact
-                ? compactMetrics(compact)
-                : metrics(object.properties);
-          const objectBoundaryNames =
-            coarseIndex !== null
-              ? Object.keys(boundaryTileProperties).flatMap((framework) =>
-                  (coarseSnapshot?.boundaryCodes(framework, coarseIndex) ?? []).map((code) =>
-                    boundaryName(framework, code)
-                  )
-                )
-              : compact
-                ? []
-                : Object.keys(boundaryTileProperties)
-                    .flatMap((framework) =>
-                      boundaryCodes(object.properties, framework).map((code) =>
-                        boundaryName(framework, code)
-                      )
-                    )
-                    .filter(Boolean);
-          const visibleBoundaryNames = objectBoundaryNames.slice(0, 3).map(escapeTooltipText);
-          const hiddenBoundaryCount = Math.max(
-            0,
-            objectBoundaryNames.length - visibleBoundaryNames.length
-          );
-          const h3Index = escapeTooltipText(
-            coarseIndex !== null
-              ? coarseSnapshot?.h3Indexes[coarseIndex]
-              : compact
-                ? compact[0]
-                : object.properties.h3_index
-          );
-          const displayedScore =
-            coarseIndex !== null
-              ? coarseColourScore(coarseIndex)
-              : compact
-                ? compactColourScore(compact)
-                : colourScore(object.properties);
-          const rawScore =
-            coarseIndex !== null
-              ? coarseScore(coarseIndex)
-              : compact
-                ? compactScore(compact)
-                : score(object.properties);
-          const caveatedObjectResolution = Number(object?.properties?.resolution);
-          const caveatedResolution =
-            coarseIndex !== null
-              ? 3
-              : compact
-                ? 7
-                : Number.isFinite(caveatedObjectResolution)
-                  ? caveatedObjectResolution
-                  : currentResolution;
+        getTooltip: (info) => {
+          const cell = hoveredCell(info);
+          if (!cell) return null;
+          const { values, h3Index, displayedScore, rawScore, caveatedResolution } = cell;
+          const visibleBoundaryNames = cell.boundaryNames.slice(0, 3).map(escapeTooltipText);
+          const hiddenBoundaryCount = cell.boundaryNames.length - visibleBoundaryNames.length;
           return {
             html:
               `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:.65rem;">` +
-              `<strong style="color:var(--color-black);font-size:.72rem;">${currentNormalizeBySpecies ? 'Score per species' : 'Score'} ${displayedScore.toFixed(2)}</strong>` +
-              `<code style="color:var(--color-gray-500);font-size:.56rem;">${h3Index}</code></div>` +
+              `<strong style="color:var(--color-black);font-size:.72rem;">${scoreLabel()} ${formatScore(displayedScore)}</strong>` +
+              `<code style="color:var(--color-gray-500);font-size:.56rem;">${escapeTooltipText(h3Index)}</code></div>` +
               (visibleBoundaryNames.length
                 ? `<div style="margin-top:.2rem;color:var(--color-gray-600);font-size:.6rem;line-height:.82rem;">${visibleBoundaryNames.join(' · ')}${hiddenBoundaryCount ? ` · +${hiddenBoundaryCount}` : ''}</div>`
                 : '') +
@@ -1532,11 +1652,12 @@
               `<span style="color:var(--color-gray-500);">Threat</span> · CR ${values.cr} · EN ${values.en} · VU ${values.vu} · NT ${values.nt} · DD ${values.dd} · LC ${values.lc}<br>` +
               `<span style="color:var(--color-gray-500);">DNA gaps</span> · GoaT deficient ${values.gdd} · species ${values.ms} · genus ${values.mg} · family ${values.mf}` +
               (currentNormalizeBySpecies
-                ? `<br><span style="color:var(--color-gray-500);">Raw score</span> · ${rawScore.toFixed(2)} · ${values.total} species`
+                ? `<br><span style="color:var(--color-gray-500);">Raw score</span> · ${formatScore(rawScore)} · ${values.total} species`
                 : '') +
               `<br><span style="color:var(--color-gray-500);">Knowledge limits</span> · ${knowledgeLimitsText(values)}` +
               `<br><em style="color:var(--color-gray-500);font-size:.56rem;">${occupancyCaveatText(caveatedResolution)}</em></div>`,
             style: {
+              transform: tooltipTransform(info),
               minWidth: '176px',
               maxWidth: '240px',
               fontFamily: 'var(--font-sans)',
@@ -1555,12 +1676,15 @@
       map.addControl(deck);
       // Ensure the overlay canvas does not intercept pointer events after async
       // Deck/Hammer initialization (Hammer sets touch-action, etc. post-creation).
+      // MapLibre's canvas owns keyboard focus, so the overlay leaves the tab order.
       const ensureOverlayNonInteractive = () => {
         const curDeck = deck;
         const c = curDeck?.getCanvas() as HTMLCanvasElement | null;
         if (c) {
           if (c.style.pointerEvents !== 'none') c.style.pointerEvents = 'none';
-          (c.style as any).touchAction = 'auto';
+          c.style.touchAction = 'auto';
+          c.tabIndex = -1;
+          c.setAttribute('aria-hidden', 'true');
         } else if (curDeck) {
           requestAnimationFrame(ensureOverlayNonInteractive);
         }
@@ -1610,7 +1734,7 @@
         : 3;
       if (performanceEnabled) {
         const { MapPerformanceMonitor: MapPerformanceMonitorClass } =
-          await import('$lib/map/mapPerformance');
+          await import('#lib/map/mapPerformance.ts');
         if (disposed) return;
         performanceStatus = 'idle';
         performanceMonitor = new MapPerformanceMonitorClass({
@@ -1709,7 +1833,7 @@
         performanceTraceError = '';
         performanceTraceResult = null;
         try {
-          const { runZoom10MapPerformanceTrace } = await import('$lib/map/mapPerformanceTrace');
+          const { runZoom10MapPerformanceTrace } = await import('#lib/map/mapPerformanceTrace.ts');
           if (disposed || !map || !performanceMonitor) return;
           if (!dynamicResolution7 || !availableResolutions.includes(7)) {
             throw new Error('The performance trace requires dynamic res7 delivery');
@@ -1755,14 +1879,43 @@
           if (!disposed && performanceStatus === 'recording') performanceStatus = 'idle';
         }
       };
-      map.once('idle', () => {
+      const loadBoundaryNames = async () => {
+        const frameworks = await frameworksReady;
+        partitionedFrameworks = frameworks.filter(
+          (framework) =>
+            framework.status === 'ready' &&
+            framework.catalog_partition_url &&
+            framework.available_parent_codes
+        );
+        for (const framework of frameworks) {
+          if (disposed) return;
+          if (
+            framework.status !== 'ready' ||
+            partitionedFrameworks.includes(framework) ||
+            !(framework.catalog_url ?? framework.data_url)
+          )
+            continue;
+          await loadBoundaryCollection(framework.id).catch((reason) => console.error(reason));
+        }
+      };
+      reveal = () => {
+        if (basemapReady || disposed) return;
         basemapReady = true;
+        // Load-time measurements read this mark (DevTools Performance panel).
+        performance.mark('ark:map-revealed');
         // Capture the real initial camera. Fine data deliberately waits
         // until the preload approach, where the predicted fine viewport is
         // much smaller.
         syncMapCamera(true);
+        openSharedCell();
         if (performanceTraceRequested) void startAutomaticPerformanceTrace();
-      });
+        const idle =
+          window.requestIdleCallback ?? ((callback: () => void) => setTimeout(callback, 200));
+        idle(() => void loadBoundaryNames());
+      };
+      // Deck's first frame (see onAfterRender) normally reveals the map; idle is
+      // the fallback for tile-only data.
+      map.once('idle', reveal);
       map.on('error', (event) => {
         console.error('Unable to render the basemap', event.error);
       });
@@ -1771,6 +1924,12 @@
       subscriptions = [
         weights.subscribe((value) => {
           currentWeights = value;
+          updateScoreModel();
+          useSystemDomain(currentSystem);
+          if (subscriptionsReady) refresh();
+        }),
+        mapScore.subscribe((value) => {
+          currentMapScore = value;
           updateScoreModel();
           useSystemDomain(currentSystem);
           if (subscriptionsReady) refresh();
@@ -1808,6 +1967,7 @@
         }),
         selectedH3.subscribe((selected) => {
           currentSelected = selected;
+          if (cellUrlReady) writeCellUrl(selected);
           if (subscriptionsReady) refresh();
         }),
         selectedH3Resolution.subscribe((selectedResolution) => {
@@ -1919,7 +2079,6 @@
       data-cell-transparency={currentCellTransparency}
       data-domain-min={domainMin}
       data-domain-max={domainMax}
-      data-basemap-retina-tiles={basemapTileUrl.includes('@2x')}
       data-perf-enabled={performanceEnabled}
       data-perf-status={performanceStatus}
       data-perf-mode={performanceMode}
@@ -1959,10 +2118,15 @@
       </section>{/if}
     <SpeciesHighlight cellSearch={handleCellSearch} />
     <aside class="map-attribution" aria-label="Basemap attribution">
-      <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>
-      ·
+      ©
+      <a href="https://openfreemap.org" target="_blank" rel="noopener noreferrer">OpenFreeMap</a>
+      ©
+      <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer"
+        >OpenMapTiles</a
+      >
+      ©
       <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer"
-        >OpenStreetMap</a
+        >OpenStreetMap contributors</a
       >
     </aside>
     {#if mapError}<p class="error-message">{mapError}</p>{/if}

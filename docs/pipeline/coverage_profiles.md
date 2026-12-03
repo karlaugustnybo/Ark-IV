@@ -1,23 +1,23 @@
 # Coverage profiles and coherent serving bundles
 
 `data-tiles` prepares one coarse archive, optional content-hashed Arrow snapshot,
-raw fine lists, fine aggregates, matching PostgreSQL exports and boundary inputs
+raw fine lists, fine aggregates, matching serving exports and boundary inputs
 from the recorded preparation. Fine map cells are served dynamically. Use
 `data-tiles --static-fine` for the optional full static fine archive, published
 under `GLOBAL_PREVIEW_ROOT/tiles/static/current/` (or `OUTPUT_DIR/static/current/`
 with an explicit tile-builder output directory). Its receipts, generations and
 writer lock are separate from the default dynamic `tiles/current/` publication.
 Static builds never select or replace the managed dynamic startup bundle; a
-standalone static build still requires `data-tiles` before managed startup/load.
+standalone static build still requires `data-tiles` before managed startup.
 Static archives can be consumed directly through their published PMTiles and
 metadata paths. A recorded coarse Arrow snapshot is copied into the static
 generation and verified during reuse alongside its archive and metadata. Both
 modes can be built first, refreshed, and reused independently.
 `global-start`
 selects a validated published bundle, or the compatible legacy preview;
-`GLOBAL_SERVING_CONFIG` selects an explicit configuration. `global-db-load` loads
-that configuration's recorded exports, rather than independently selected paths.
-These commands build or load data only when deliberately run by an authorized operator.
+`GLOBAL_SERVING_CONFIG` selects an explicit configuration. The API loads that
+configuration's recorded exports at startup, rather than independently selected
+paths. Builds run only when deliberately started by an authorized operator.
 
 Files are pinned by hard link under the atomic replacement producer contract.
 Cross-filesystem mutable inputs are copied; managed generation inputs can be
@@ -36,7 +36,7 @@ that connection. This check also applies when SQL exports are deliberately absen
 metadata-only changes require rebuilding the matching coarse preparation.
 The raw coarse lists must also match the build's actual membership through the
 explicit source-to-serving ID crosswalk used by the source builder. Recording
-requires `--crosswalk`; `global-prepare` supplies its selected crosswalk. Its
+requires `--crosswalk`; the production graph supplies its selected crosswalk. Its
 checksum is recorded and checked again on consumption. Old prepared reports
 without this input require preparation again; old species metadata schemas can
 still omit optional identity/evidence columns. A same-count species substitution
@@ -81,46 +81,59 @@ not independently attest snapshot boundary memberships or colour domains.
 
 ## Whole-map selection
 
-**Include passage in map scores** selects a complete serving dataset. Metadata,
+**Include passage in map scores** and the map's source button (IUCN ranges,
+GBIF records, IUCN + GBIF) each select a complete serving dataset. Profiles are
+`resident`, `with-passage`, `gbif` and `combined`; registration requires each
+profile's map metadata to declare the matching `membership_source` (`iucn` for
+the first two). The source button cycles only through configured profiles and
+keeps passage for the IUCN source alone, since GBIF views have no passage
+variant. Build a GBIF profile with `ark build production --membership gbif
+--presence <G>` (or `combined`), into its own output root. Metadata,
 Arrow, PMTiles, dynamic fine tiles, species queries, cell details, statistics and
 SQL pools select the same profile. Profile selection is part of request URLs and
 cache keys. Switching reloads the page; navigation retains the selected profile.
 Without a profile manifest, only the resident dataset is available. Requests for
-an unconfigured passage dataset return HTTP 409, without a resident fallback.
+an unconfigured profile return HTTP 409, without a resident fallback.
 Unknown or repeated profile selections return HTTP 400.
 
 Build spatial membership and downstream metrics with the same spatial profile
 throughout preparation. The existing default
-`config/spatial_semantics_iucn_richness_v3.toml` accepts seasons `[1,2,3,5]`.
+`config/profiles/richness-v3.toml` accepts seasons `[1,2,3,5]`.
 A passage profile must be a deliberately prepared, separately supplied profile
 accepting `[1,2,3,4,5]`. Do not relabel a resident bundle as passage-inclusive.
 New metadata records the spatial profile digest, presence, origin and seasons.
 Registration requires these declared seasons; it does not independently prove
 that upstream spatial membership applied them.
 
-Load each completed bundle into a separate PostgreSQL database before enabling
-it. Registration rejects identical database URLs, but does not attest database
-contents: the operator must load the matching exports. Set
-`COVERAGE_PROFILES_PATH` to a private JSON manifest:
+Each profile's serving configuration must name its own export directory;
+registration rejects profiles that share one. At startup the API opens one
+in-process serving store per profile from those exports, so memory grows with
+the number of profiles. Set `COVERAGE_PROFILES_PATH` to a private JSON manifest:
 
 ```json
 {
   "schema_version": 1,
   "profiles": {
     "resident": {
-      "serving_config": "resident/serving.json",
-      "database_url_env": "ARK_RESIDENT_DATABASE_URL"
+      "serving_config": "resident/serving.json"
     },
-    "with-passage": {
-      "serving_config": "with-passage/serving.json",
-      "database_url_env": "ARK_PASSAGE_DATABASE_URL"
+    "gbif": {
+      "serving_config": "gbif/serving.json"
+    },
+    "combined": {
+      "serving_config": "combined/serving.json"
     }
   }
 }
 ```
 
-Relative configuration paths resolve against the manifest directory. Credentials
-stay in the named environment variables. Restart after configuring profiles.
+Spatial-analysis, membership and gap paths are never inherited from the
+default environment: set `SPATIAL_ANALYSIS_GENERATION_PATH`,
+`MEMBERSHIP_GENERATION_PATH` and `GAP_METRICS_GENERATION_PATH` in each
+profile's serving configuration, or leave them unset for that profile.
+
+Relative configuration paths resolve against the manifest directory. Restart
+after configuring profiles.
 `/api/coverage-profiles` exposes only labels, availability and selected ID.
 
 ## Separate species-range supplement

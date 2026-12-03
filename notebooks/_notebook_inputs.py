@@ -88,11 +88,11 @@ def configured_inputs(files: tuple[str, ...] = tuple(SCHEMAS)) -> NotebookInputs
                 raise ValueError(
                     f"Notebook input {path.name} lacks columns: {', '.join(sorted(missing))}"
                 )
-            if relation.count("*").fetchone()[0] == 0:
+            if relation.count("*").fetchall()[0][0] == 0:
                 raise ValueError(f"Notebook input {path.name} is empty; no analysis denominator")
             key = "iucn_sis_id" if path == crosswalk else "gbif_accepted_id"
             if path.name in {"species.parquet", "species_cells_res3.parquet"} or path == crosswalk:
-                if relation.aggregate(f"count(*) - count(DISTINCT {key})").fetchone()[0]:
+                if relation.aggregate(f"count(*) - count(DISTINCT {key})").fetchall()[0][0]:
                     raise ValueError(
                         f"Notebook input {path.name} has duplicate or null species keys"
                     )
@@ -100,7 +100,7 @@ def configured_inputs(files: tuple[str, ...] = tuple(SCHEMAS)) -> NotebookInputs
                 if (
                     relation.filter("h3_indexes IS NULL OR len(h3_indexes) = 0")
                     .count("*")
-                    .fetchone()[0]
+                    .fetchall()[0][0]
                 ):
                     raise ValueError(
                         "Mapped ranges must contain at least one cell; missing coverage belongs outside this table"
@@ -119,7 +119,7 @@ def configured_inputs(files: tuple[str, ...] = tuple(SCHEMAS)) -> NotebookInputs
                     and (
                         relation.filter("resolution IS NULL OR resolution != 3")
                         .count("*")
-                        .fetchone()[0]
+                        .fetchall()[0][0]
                     )
                 ):
                     raise ValueError(message)

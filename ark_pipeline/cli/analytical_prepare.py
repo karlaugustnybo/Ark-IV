@@ -15,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ark_pipeline.aggregation.analytical_scores import aggregate_scores
+from ark_pipeline.aggregation.membership_contract import checked_memberships
 from ark_pipeline.aggregation.species_lists import (
     RES3_FILENAME,
     _publish_current,
@@ -22,7 +23,6 @@ from ark_pipeline.aggregation.species_lists import (
     write_receipt,
 )
 from ark_pipeline.builders.phylogenetic import load_generation
-from ark_pipeline.cli.spatial_analytics import checked_memberships
 from ark_pipeline.dna_evidence import DnaRule
 from ark_pipeline.runtime.progress import emit
 from ark_pipeline.runtime.provenance import (
@@ -50,7 +50,7 @@ def build(args):
         raise ValueError('Membership receipt lacks the distinct coarse list')
     identity = dict(schema_version=1, phylogenetic=tree_hash, memberships=membership_hash,
         scenario=scenario['weighted_scenario_id'], profile=args.profile, ecosystem='all',
-        code=code_fingerprint([Path(__file__), Path(__file__).with_name('spatial_analytics.py'),
+        code=code_fingerprint([Path(__file__),
             Path(__file__).parents[1] / 'aggregation/analytical_scores.py',
             Path(__file__).parents[1] / 'aggregation/membership_contract.py']),
         dependencies=dependency_identity())

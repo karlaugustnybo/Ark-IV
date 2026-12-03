@@ -61,7 +61,7 @@ def build_ott_index(archive: Path, output: Path) -> Path:
             )
             count, unique = connection.execute(
                 "SELECT count(*),count(DISTINCT ott_id) FROM taxonomy"
-            ).fetchone()
+            ).fetchall()[0]
             if count != unique:
                 raise ValueError("Duplicate OTT identifiers")
             connection.execute(

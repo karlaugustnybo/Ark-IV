@@ -406,46 +406,64 @@ mark {
   transform: scaleX(1);
 }
 
-@media (max-width: 550px) {
+.nav-right a[aria-current='page'] {
+  color: var(--color-accent-brown);
+}
+
+.nav-right a[aria-current='page']::after {
+  transform: scaleX(1);
+}
+
+@media (max-width: 760px) {
   .site-navbar {
-    padding: var(--space-12) var(--space-16);
-    margin-bottom: var(--space-m);
+    padding-inline: var(--space-16);
   }
 
   .nav-right {
-    gap: var(--space-12);
+    gap: 0.6rem;
   }
 
-  .nav-right a span {
+  .nav-right a {
+    font-size: 0.74rem;
+  }
+}
+
+@media (max-width: 550px) {
+  .site-navbar {
+    gap: var(--space-8);
+    padding-block: var(--space-12);
+    margin-bottom: var(--space-m);
+  }
+
+  .site-navbar a {
+    padding: var(--space-4) 0;
+  }
+
+  .nav-right a {
     font-size: var(--font-size-xs);
+  }
+}
+
+@media (max-width: 380px) {
+  .site-navbar {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .nav-left {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .nav-right {
+    justify-content: center;
+    max-width: 100%;
   }
 }
 
 /* -------------------------------------------------------------------
    5. Buttons
    ------------------------------------------------------------------- */
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-8);
-  padding: var(--space-12) var(--space-24);
-  background: var(--color-primary-green);
-  color: white;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  border: none;
-  border-radius: var(--border-radius-base);
-  cursor: pointer;
-  transition: all 0.3s ease-in-out;
-}
-
-.btn-primary:hover {
-  background: var(--color-secondary-green);
-  box-shadow: var(--box-shadow-sm);
-  transform: translateY(-1px);
-}
 
 .btn-secondary {
   display: inline-flex;
@@ -573,74 +591,7 @@ input[type='checkbox'] {
 }
 
 /* -------------------------------------------------------------------
-   7. Cards
-   ------------------------------------------------------------------- */
-.form-card {
-  margin: auto;
-  margin-top: var(--space-48);
-  background: var(--color-light-cream);
-  padding: var(--space-32);
-  border-radius: var(--border-radius-lg);
-  box-shadow: var(--box-shadow-md);
-  width: min(35%, 420px);
-  font-size: var(--font-size-base);
-  border: 1px solid var(--color-tinted-cream);
-}
-
-.form-card h2 {
-  margin-top: 0;
-  margin-bottom: var(--space-24);
-  text-align: center;
-  font-family: var(--font-serif);
-  font-weight: 400;
-  color: var(--color-gray-800);
-}
-
-.form-group {
-  margin-bottom: var(--space-24);
-}
-
-.form-group label {
-  display: block;
-  margin-bottom: var(--space-8);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  color: var(--color-gray-800);
-}
-
-.update-card {
-  margin-top: var(--space-96);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  flex-direction: column;
-  width: 50%;
-  min-height: 600px;
-  font-size: var(--font-size-lg);
-  margin-left: auto;
-  margin-right: auto;
-}
-
-.update-card h1 {
-  margin: 0 0 var(--space-32);
-}
-
-.update-card div {
-  margin-top: var(--space-24);
-  margin-bottom: var(--space-24);
-}
-
-.update-card select {
-  font-size: var(--font-size-base);
-}
-
-.update-card input[type='range'] {
-  width: 15rem;
-}
-
-/* -------------------------------------------------------------------
-   8. Tables
+   7. Tables
    ------------------------------------------------------------------- */
 table {
   margin: var(--space-32) auto;
@@ -706,30 +657,8 @@ th a {
   text-decoration: none;
 }
 
-th.col-label {
-  color: var(--color-accent-brown);
-  font-weight: 700;
-}
-
-.large-tabular {
-  width: 90%;
-  max-width: 1400px;
-  height: 650px;
-  overflow-y: auto;
-  overflow-x: auto;
-  margin: auto;
-  border-radius: var(--border-radius-base);
-  box-shadow: var(--box-shadow-sm);
-}
-
-.large-tabular table {
-  width: 100%;
-  white-space: nowrap;
-  margin: 0;
-}
-
 /* -------------------------------------------------------------------
-   9. Dropdowns & Sliders
+   8. Dropdowns & Sliders
    ------------------------------------------------------------------- */
 .sliders-wrapper {
   margin: var(--space-32) auto;
@@ -862,8 +791,23 @@ th.col-label {
   -moz-appearance: textfield;
 }
 
+/* Icon + label legend shared by the table facet and scoring fieldsets. */
+.facet-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0;
+  color: var(--color-gray-700);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.025em;
+}
+.facet-legend svg {
+  color: var(--color-tertiary-green);
+}
+
 /* -------------------------------------------------------------------
-   9.5 Pill tab system filter (above sliders on map)
+   8.5 Pill tab system filter (above sliders on map)
    ------------------------------------------------------------------- */
 .system-filter {
   margin-top: var(--space-24);
@@ -937,7 +881,7 @@ th.col-label {
 }
 
 /* -------------------------------------------------------------------
-   10. Map
+   9. Map
    ------------------------------------------------------------------- */
 #map {
   position: relative;
@@ -966,125 +910,18 @@ th.col-label {
 }
 
 /* -------------------------------------------------------------------
-   11. Status Badges
-   ------------------------------------------------------------------- */
-.status-badge {
-  display: inline-block;
-  padding: 0.35rem 0.75rem;
-  border-radius: var(--border-radius-sm);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  font-family: var(--font-sans);
-  letter-spacing: 0.02em;
-}
-
-.status-cr {
-  background-color: #c62828;
-  color: #ffffff;
-}
-.status-en {
-  background-color: #d84315;
-  color: #ffffff;
-}
-.status-vu {
-  background-color: #f9a825;
-  color: #000000;
-}
-.status-nt {
-  background-color: #2e7d32;
-  color: #ffffff;
-}
-.status-lc {
-  background-color: #558b2f;
-  color: #ffffff;
-}
-.status-dd {
-  background-color: #616161;
-  color: #ffffff;
-}
-
-/* -------------------------------------------------------------------
-   12. Page Layout Utilities
+   10. Page Layout Utilities
    ------------------------------------------------------------------- */
 .page {
   margin-top: var(--space-48);
   border-radius: var(--border-radius-lg);
 }
 
-.homepage-para {
-  font-size: var(--font-size-md);
-  text-align: center;
-  line-height: var(--leading-loose);
-  max-width: 800px;
-  margin: 0 auto;
-  color: var(--color-gray-800);
-}
-
-.homepage-para p {
-  margin-bottom: var(--space-24);
-}
-
-.bottom-functions {
-  margin: var(--space-32) auto;
-  text-align: center;
-}
-
-.bottom-functions a,
-.index-bottom a {
-  padding-left: var(--space-32);
-  padding-right: var(--space-32);
-}
-
-.index-bottom {
-  margin-top: var(--space-32);
-  text-align: center;
-}
-
 /* Stats row on homepage */
-.stats-bar {
-  margin-top: var(--space-32);
-  font-size: var(--font-size-sm);
-  font-family: var(--font-sans);
-  color: var(--color-gray-600);
-  text-align: center;
-  letter-spacing: 0.02em;
-}
 
 /* Back-link style for sub-pages */
-.back-link-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  margin-bottom: var(--space-24);
-}
-
-.back-link-bar a {
-  display: inline-flex;
-  align-items: center;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  font-weight: 700;
-  color: var(--color-primary-green);
-  transition: all 0.3s cubic-bezier(0.2, 1, 0.8, 1);
-}
-
-.back-link-bar a:hover {
-  color: var(--color-accent-brown);
-}
 
 /* Search form */
-.search-form {
-  margin-top: var(--space-24);
-  display: flex;
-  justify-content: center;
-  gap: var(--space-8);
-}
-
-.search-form input[type='text'] {
-  min-width: 280px;
-}
 
 /* Pagination */
 .pagination {
@@ -1117,52 +954,8 @@ th.col-label {
   text-align: center;
 }
 
-/* Resolution display on map */
-.resolution-display {
-  margin-bottom: var(--space-16);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-  color: var(--color-gray-800);
-}
-
-.resolution-display span {
-  font-weight: 700;
-}
-
-.resolution-display small {
-  font-weight: 400;
-  color: var(--color-gray-500);
-  margin-left: var(--space-8);
-}
-
 /* -------------------------------------------------------------------
-   13. Checkbox rows
-   ------------------------------------------------------------------- */
-.checkbox-row {
-  display: flex;
-  justify-content: center;
-  gap: var(--space-8);
-}
-
-.checkbox-row input[type='checkbox'] {
-  width: 1.1rem;
-  height: 1.1rem;
-}
-
-.update-card .checkbox-row input[type='checkbox'] {
-  width: 1.5rem;
-  height: 1.5rem;
-}
-
-/* -------------------------------------------------------------------
-   14. Data-edits links
-   ------------------------------------------------------------------- */
-.data-edits a {
-  margin-left: var(--space-24);
-}
-
-/* -------------------------------------------------------------------
-   15. Footer
+   11. Footer
    ------------------------------------------------------------------- */
 .site-footer {
   margin-top: var(--space-96);
@@ -1175,7 +968,7 @@ th.col-label {
 }
 
 /* -------------------------------------------------------------------
-   16. Tooltip (for map hovers etc.)
+   12. Tooltip (for map hovers etc.)
    ------------------------------------------------------------------- */
 .tooltip {
   position: fixed;
@@ -1192,20 +985,7 @@ th.col-label {
 }
 
 /* -------------------------------------------------------------------
-   17. Visually hidden
-   ------------------------------------------------------------------- */
-.visually-hidden {
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  height: 1px;
-  overflow: hidden;
-  position: absolute;
-  white-space: nowrap;
-  width: 1px;
-}
-
-/* -------------------------------------------------------------------
-   18. Responsive
+   13. Responsive
    ------------------------------------------------------------------- */
 @media screen and (max-width: 768px) {
   h1 {
@@ -1227,15 +1007,6 @@ th.col-label {
     width: 95%;
   }
 
-  .form-card {
-    width: 90%;
-  }
-
-  .update-card {
-    width: 90%;
-    font-size: var(--font-size-md);
-  }
-
   .sliders-wrapper {
     width: 95%;
   }
@@ -1247,20 +1018,6 @@ th.col-label {
 
   .page-description {
     width: 90%;
-  }
-
-  .homepage-para {
-    padding: 0 var(--space-16);
-  }
-
-  .search-form {
-    flex-direction: column;
-    align-items: center;
-  }
-
-  .search-form input[type='text'] {
-    min-width: unset;
-    width: 80%;
   }
 }
 
@@ -1283,30 +1040,14 @@ th.col-label {
     font-size: 0.8125rem;
   }
 
-  .site-navbar {
-    gap: var(--space-8);
-    padding: var(--space-12);
-  }
-
-  .site-navbar a {
-    font-size: var(--font-size-xs);
-    padding: var(--space-4) var(--space-8);
-  }
-
   .dropdown-grid {
     grid-template-columns: 1fr;
     padding: var(--space-16);
   }
-
-  .bottom-functions a,
-  .index-bottom a {
-    display: block;
-    padding: var(--space-8) 0;
-  }
 }
 
 /* -------------------------------------------------------------------
-   19. Animations
+   14. Animations
    ------------------------------------------------------------------- */
 @keyframes fadeIn {
   from {
@@ -1319,12 +1060,8 @@ th.col-label {
   }
 }
 
-.fade-in {
-  animation: fadeIn 0.5s ease-out forwards;
-}
-
 /* =====================================================================
-   20. Homepage (ported from digital garden frontpage design)
+   15. Homepage (ported from digital garden frontpage design)
    ===================================================================== */
 
 .homepage-wrapper {
@@ -1365,33 +1102,6 @@ th.col-label {
   line-height: var(--leading-loose);
   margin-top: var(--space-l);
   max-width: 700px;
-}
-
-.homepage-section {
-  margin: var(--space-48) 0 var(--space-32);
-  text-align: left;
-}
-
-.homepage-section-title {
-  font-family: var(--font-serif);
-  font-size: var(--font-size-xl);
-  font-weight: 400;
-  color: var(--color-gray-800);
-  margin-bottom: var(--space-xs);
-  transition: color 0.3s ease-in-out;
-}
-
-.homepage-section-title:hover {
-  color: var(--color-primary-green);
-}
-
-.homepage-section-desc {
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-  font-weight: 300;
-  color: var(--color-gray-600);
-  margin-bottom: var(--space-m);
-  line-height: var(--leading-base);
 }
 
 /* Feature cards on homepage */
@@ -1544,20 +1254,6 @@ th.col-label {
 }
 
 /* Homepage CTA section */
-.homepage-cta {
-  text-align: center;
-  margin: var(--space-64) 0 var(--space-32);
-  padding: var(--space-48) var(--space-24);
-  border-top: 1px solid var(--color-tinted-cream);
-}
-
-.homepage-cta p {
-  font-family: var(--font-body);
-  font-size: var(--font-size-md);
-  color: var(--color-gray-600);
-  margin-bottom: var(--space-24);
-  line-height: var(--leading-loose);
-}
 
 /* Section divider with label */
 .section-divider {
@@ -1586,7 +1282,7 @@ th.col-label {
 }
 
 /* =====================================================================
-   21. Utility Classes (for cleaning inline styles)
+   16. Utility Classes (for cleaning inline styles)
    ===================================================================== */
 
 .js-hidden {
@@ -1595,35 +1291,6 @@ th.col-label {
 
 .no-margin-top {
   margin-top: 0 !important;
-}
-
-.page-title {
-  margin-top: 5em !important;
-}
-
-.resolution-line {
-  margin-bottom: var(--space-16);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-  color: var(--color-gray-800);
-}
-
-.resolution-line strong {
-  font-weight: 700;
-}
-
-.resolution-line .hint {
-  font-weight: 400;
-  color: var(--color-gray-500);
-  margin-left: var(--space-8);
-}
-
-.key-hint {
-  font-family: var(--font-mono);
-}
-
-.homepage-cta .btn-primary {
-  margin-right: var(--space-16);
 }
 
 /* ==========================================
@@ -1751,77 +1418,17 @@ th.col-label {
 }
 
 /* Interactive Elements */
-.got-it-btn {
-  background-color: var(--color-accent-brown);
-  color: white;
-  border: none;
-  padding: var(--space-12) var(--space-24);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  border-radius: var(--border-radius-base);
-  cursor: pointer;
-  margin-top: var(--space-24);
-  transition: all 0.3s ease-in-out;
-}
-
-.got-it-btn:hover {
-  background-color: var(--color-light-brown);
-  transform: translateY(-1px);
-  box-shadow: var(--box-shadow-sm);
-}
-
-.got-it-btn:active {
-  transform: translateY(0);
-}
 
 /* ==========================================
     ABOUT DATA PAGE STYLES
     Aligned with Ark-IV design system
     ========================================== */
 
-.about-header h1 {
-  font-size: var(--font-size-4xl);
-}
-
 .about-content h2 {
   text-align: left;
 }
 .about-content p {
   text-align: left;
-}
-
-.about-section {
-  margin-bottom: 0;
-  padding: var(--space-3xl) var(--space-16);
-}
-
-.about-section h2 {
-  font-size: var(--font-size-3xl);
-  text-align: left;
-}
-
-.about-section p {
-  font-size: var(--font-size-lg);
-  text-align: left;
-  padding-left: 20%;
-  padding-right: 20%;
-}
-
-.about-points {
-  text-align: left;
-}
-
-.about-points li {
-  margin-bottom: 20px;
-  font-size: var(--font-size-lg);
-}
-
-.about-points p {
-  font-size: var(--font-size-base);
-  padding-left: 0%;
-  padding-right: 0%;
-  margin-top: 10px;
 }
 
 /* ==========================================
@@ -1901,7 +1508,7 @@ th.col-label {
 
 /* Hotkeys table styling */
 .tutorial-table-wrapper {
-  width: 50%;
+  width: min(100%, 40rem);
   overflow-x: auto;
 }
 
@@ -1927,7 +1534,8 @@ th.col-label {
   padding: 12px 15px;
 }
 
-.tutorial-table kbd {
+.tutorial-table kbd,
+.tutorial-content kbd {
   background: #fafafa;
   border: 1px solid #ccc;
   border-radius: 3px;
@@ -2231,41 +1839,6 @@ th.col-label {
 }
 
 /* Species table inside cell details */
-.cell-table-wrapper {
-  overflow-x: auto;
-}
-
-.cell-species-table {
-  width: 100%;
-  margin: 0;
-  border-radius: 0;
-  box-shadow: none;
-  font-size: var(--font-size-sm);
-}
-
-.cell-species-table thead {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-}
-
-.cell-species-table tbody tr {
-  cursor: default;
-}
-
-.cell-empty {
-  text-align: center;
-  padding: var(--space-32) var(--space-16);
-  color: var(--color-gray-500);
-  font-style: italic;
-}
-
-.priority-cell {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  color: var(--color-accent-brown);
-  text-align: right;
-}
 
 /* DNA status badges */
 .dna-badge {
@@ -2277,26 +1850,6 @@ th.col-label {
   font-family: var(--font-sans);
   letter-spacing: 0.02em;
   white-space: nowrap;
-}
-
-.dna-missing-family {
-  background-color: #c62828;
-  color: #ffffff;
-}
-
-.dna-missing-genus {
-  background-color: #d84315;
-  color: #ffffff;
-}
-
-.dna-missing-species {
-  background-color: #f9a825;
-  color: #000000;
-}
-
-.dna-sampled {
-  background-color: #2e7d32;
-  color: #ffffff;
 }
 
 /* Loading indicator */

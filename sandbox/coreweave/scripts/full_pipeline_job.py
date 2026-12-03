@@ -14,102 +14,75 @@ from pathlib import Path
 from cloud_storage import main as storage_main
 from launch import owned_process
 
-from ark_pipeline.cli import benchmark_pipeline as bp
+from ark_pipeline.graph.production import reviewed_evidence_identity
 from ark_pipeline.runtime.dashboard import Dashboard
 from ark_pipeline.runtime.provenance import atomic_json
-from ark_pipeline.runtime.resources import positive_int, worker_count
+from ark_pipeline.runtime.resources import positive_int, resolve_resources, worker_count
+from ark_pipeline.spatial.coverage import load_spatial_profile
 
 ROOT = Path("/scratch/ark-data")
 OUT = Path("/scratch/ark-output")
 PROFILE = (
     Path(__file__).resolve().parents[3 if Path(__file__).resolve().parent.name == "scripts" else 2]
-    / "config/spatial_semantics_iucn_richness_v3.toml"
+    / "config/profiles/richness-v3.toml"
 )
+
+
+RESOURCE_FLAGS = ("workers", "spatial_workers", "metric_workers", "duckdb_threads", "metric_threads",
+                  "tile_threads", "tile_duckdb_threads")
 
 
 def full_plan(profile: Path = PROFILE, *, boundaries=None, resource_options=None,
               memory_limit: str = "2GB", iucn_details_dir: Path | None = None,
               iucn_metadata_mode: str = "auto"):
-    # Reuse the production benchmark's downstream commands and isolated paths;
-    # replace only its fixture-based pair/list stages with production builders.
-    boundary_args = []
+    """Two stages: refresh the crosswalk, then `ark build production` through tiles.
+
+    The build keeps its record store under the output root, so a fresh job
+    computes every stage. Returns (config, stages, environment, boundaries).
+    """
     sources = boundaries or {}
-    for name, source in sources.items():
-        target = Path(source)
-        boundary_args += ["--" + name.replace("_", "-"), str(target)]
-    resource_args = []
-    for name, value in (resource_options or {}).items():
-        if name not in bp.RESOURCE_FLAGS:
-            raise ValueError(f"Unknown pipeline resource setting: {name}")
-        if value is not None:
-            resource_args += ["--" + name.replace("_", "-"), str(value)]
-    args = bp.parser().parse_args(
-        [
-            "--root",
-            str(ROOT),
-            "--output-root",
-            str(OUT),
-            "--profile",
-            str(profile),
-            "--dry-run",
-            "--memory-limit",
-            memory_limit,
-            *resource_args,
-            *boundary_args,
-        ]
-    )
-    config, stages, env = bp.plan(args)
-    # Planning precedes input staging, so it must not discover/build a fixture.
-    # Pin the reviewed evidence independently of benchmark-only discovery.
-    config["reviewed_evidence"] = bp.reviewed_evidence_identity()
-    env["GLOBAL_IUCN_REVIEWED_EVIDENCE_PATH"] = config["reviewed_evidence"]["path"]
-    env["SPATIAL_PROFILE"] = str(profile.resolve())
-    stages = [s for s in stages if s["name"] not in {"sample_setup", "source_scan"}]
+    boundary_args = [value for name, source in sources.items()
+                     for value in ("--" + name.replace("_", "-"), str(Path(source)))]
+    options = resource_options or {}
+    unknown = set(options) - set(RESOURCE_FLAGS)
+    if unknown:
+        raise ValueError(f"Unknown pipeline resource setting: {sorted(unknown)[0]}")
+    resource_args = [value for name, setting in options.items() if setting is not None
+                     for value in ("--" + name.replace("_", "-"), str(setting))]
+    resources = resolve_resources(**options)
+    crosswalk = OUT / "crosswalk/current/iucn_goat_crosswalk.parquet"
+    python = [sys.executable, "-m"]
+    stages = [
+        {"name": "crosswalk", "command": [*python, "ark_pipeline.cli.crosswalk_refresh", "--root", ROOT,
+                                          "--output-root", OUT / "crosswalk", "--memory-limit", memory_limit]},
+        {"name": "build", "command": [*python, "ark_pipeline.cli.ark", "build", "production", "--root", ROOT,
+                                      "--output-root", OUT, "--profile", profile, "--crosswalk", crosswalk,
+                                      "--store", OUT / "store", "--tiles", "--memory-limit", memory_limit,
+                                      "--iucn-metadata-mode", iucn_metadata_mode, *resource_args, *boundary_args]},
+    ]
     for stage in stages:
-        if stage["name"] == "metadata":
-            command = stage["command"]
-            for flag, value in (
-                ("--iucn-metadata-mode", iucn_metadata_mode),
-                ("--iucn-details-dir", str(iucn_details_dir or OUT / "species/iucn-details")),
-            ):
-                if flag in command:
-                    command[command.index(flag) + 1] = value
-                else:
-                    command += [flag, value]
-            config["iucn_reconciliation"] = "automatic" if iucn_metadata_mode == 'auto' else iucn_metadata_mode
-        if stage["name"] == "pairs":
-            stage["command"] = [
-                sys.executable,
-                "-m",
-                "ark_pipeline.cli.spatial_pairs",
-                "build",
-                "--root",
-                str(ROOT),
-                "--profile",
-                str(profile),
-                "--output-root",
-                str(OUT / "spatial"),
-            ]
-        elif stage["name"] == "lists":
-            stage["command"] = [
-                sys.executable,
-                "-m",
-                "ark_pipeline.cli.spatial_aggregate",
-                "run",
-                "--root",
-                str(ROOT),
-                "--profile",
-                str(profile),
-                "--output-root",
-                str(OUT / "spatial"),
-                "--memory-limit",
-                config["memory_limit"],
-                "--threads",
-                str(config["resources"]["duckdb_threads"]),
-                "--ui",
-                "plain",
-            ]
+        stage["command"] = list(map(str, stage["command"]))
+    evidence = reviewed_evidence_identity()
+    config = {"root": str(ROOT), "output": str(OUT), "profile": str(profile.resolve()),
+              "profile_sha256": load_spatial_profile(profile).digest, "resources": resources.report(),
+              "memory_limit": memory_limit, "boundaries": sources, "serving_contract": "dynamic-h3-v1",
+              "reviewed_evidence": evidence,
+              "iucn_reconciliation": "automatic" if iucn_metadata_mode == "auto" else iucn_metadata_mode}
+    env = {**resources.environment(), "GLOBAL_DATA_ROOT": str(ROOT), "SPATIAL_PROFILE": str(profile.resolve()),
+           "DUCKDB_MEMORY_LIMIT": memory_limit, "DUCKDB_SCRATCH_DIR": str(OUT / "scratch/duckdb"),
+           "GLOBAL_IUCN_REVIEWED_EVIDENCE_PATH": evidence["path"],
+           "GLOBAL_IUCN_DETAILS_DIR": str(iucn_details_dir or OUT / "species/iucn-details")}
     return config, stages, env, sources
+
+
+def coverage_summary(omissions: Path) -> dict:
+    """Counts of basin relationships left out because the basin has no geometry."""
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(omissions, columns=["hybas_id", "iucn_sis_id"])
+    return {"omitted_distinct_relationships": table.num_rows,
+            "missing_geometry_basins": len(set(table["hybas_id"].to_pylist())),
+            "affected_species": len(set(table["iucn_sis_id"].to_pylist()))}
 
 
 def disk_bytes():
@@ -229,7 +202,7 @@ def main(argv=None):
     parser.add_argument("--compute-seconds", type=int, default=1800)
     parser.add_argument("--workers", type=worker_count,
                         help="Shared worker budget (default: memory-aware auto).")
-    for name in bp.RESOURCE_FLAGS[1:]:
+    for name in RESOURCE_FLAGS[1:]:
         parser.add_argument("--" + name.replace("_", "-"), type=positive_int)
     parser.add_argument("--memory-limit", default="2GB",
                         help="Per-connection DuckDB limit, multiplied by concurrent workers.")
@@ -242,11 +215,6 @@ def main(argv=None):
         help="Explicitly authorize result transfer; requires separate input rights",
     )
     parser.add_argument("--result-max-gb", type=float, default=50)
-    parser.add_argument(
-        "--relations",
-        type=Path,
-        help="Explicit preflight relations for compatible spatial integration",
-    )
     parser.add_argument("--input-receipt", type=Path)
     args = parser.parse_args(argv)
     import re
@@ -270,7 +238,7 @@ def main(argv=None):
     if set(boundaries) != required or not all(Path(p).is_file() for p in boundaries.values()):
         parser.error("All five explicit benchmark boundary files are required")
     config, stages, env, _ = full_plan(args.profile, boundaries=boundaries,
-        resource_options={name: getattr(args, name) for name in bp.RESOURCE_FLAGS},
+        resource_options={name: getattr(args, name) for name in RESOURCE_FLAGS},
         memory_limit=args.memory_limit, iucn_details_dir=args.iucn_details_dir,
         iucn_metadata_mode=args.iucn_metadata_mode)
     if args.mode == "plan":
@@ -301,7 +269,6 @@ def main(argv=None):
                     str(ROOT),
                     "--output",
                     str(OUT / "preflight"),
-                    *(["--relations", str(args.relations)] if args.relations else []),
                 ],
                 environment,
                 report,
@@ -310,30 +277,13 @@ def main(argv=None):
         else:
             for stage in stages:
                 run_command(stage["name"], stage["command"], environment, report, deadline)
-                if stage["name"] == "pairs":
-                    index = OUT / "spatial/hydrobasins"
-                    if (index / "missing_relationships.parquet").is_file():
+                if stage["name"] == "build":
+                    omissions = OUT / "cover-rows/missing_relationships.parquet"
+                    if omissions.is_file():
                         audit = OUT / "coverage-audit"
                         audit.mkdir()
-                        shutil.copy2(
-                            index / "missing_relationships.parquet",
-                            audit / "missing_relationships.parquet",
-                        )
-                        receipt = json.loads((index / "receipt.json").read_text())
-                        atomic_json(audit / "coverage-summary.json", receipt["totals"])
-                if (
-                    stage["name"] == "coarse_cache"
-                    and (OUT / "coverage-audit/coverage-summary.json").is_file()
-                ):
-                    metadata = OUT / "coarse-tiles/map-metadata.json"
-                    contents = json.loads(metadata.read_text())
-                    contents["coverage_audit"] = json.loads(
-                        (OUT / "coverage-audit/coverage-summary.json").read_text()
-                    )
-                    contents["coverage_notice"] = (
-                        "Relationships without geometry remain in the omission audit; see the selected profile."
-                    )
-                    atomic_json(metadata, contents)
+                        shutil.copy2(omissions, audit / "missing_relationships.parquet")
+                        atomic_json(audit / "coverage-summary.json", coverage_summary(omissions))
             current = OUT / "tiles/current"
             if (current / "serving.json").is_file():
                 generation = current.resolve()

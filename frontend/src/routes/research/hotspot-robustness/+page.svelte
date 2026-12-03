@@ -1,6 +1,6 @@
 <script lang="ts">
-  import ResearchArticle from '$lib/components/ResearchArticle.svelte';
-  import { researchEntry } from '$lib/research';
+  import ResearchArticle from '#lib/components/ResearchArticle.svelte';
+  import { researchEntry } from '#lib/research.ts';
 
   const entry = researchEntry('hotspot-robustness');
 
@@ -31,12 +31,13 @@
 
 <ResearchArticle {entry}>
   <p>
-    A priority map is only useful if its brightest cells do not depend on arbitrary choices.
-    Ark-IV’s default score multiplies a Red List weight by a DNA-gap weight and sums it over the
-    species mapped to each cell. The weights are heuristics, the DNA buckets are a coarse proxy for
-    evolutionary distance, and the taxonomy match between IUCN and genome databases is imperfect.
-    Which hotspots survive reasonable changes to these choices, and what does replacing the buckets
-    with branch length on a dated tree of life do to the picture?
+    A priority map is only useful if its brightest cells do not depend on arbitrary choices. When
+    this analysis was run, Ark-IV’s default score multiplied a Red List weight by a DNA-gap weight
+    and summed it over the species mapped to each cell; below, “default score” means that bucket
+    score. The weights are heuristics, the DNA buckets are a coarse proxy for evolutionary distance,
+    and the taxonomy match between IUCN and genome databases is imperfect. Which hotspots survive
+    reasonable changes to these choices, and what does replacing the buckets with branch length on a
+    dated tree of life do to the picture?
   </p>
 
   <h2>How the specifications were built</h2>
@@ -237,8 +238,8 @@
     <div>
       <dt>Map</dt>
       <dd>
-        Map colours still use the bucket score. A fair-share map layer needs per-cell sums by threat
-        category and a serving rebuild; it is on the roadmap.
+        Since this analysis, the map’s default colour is the fair-share upper bound summed per cell,
+        where a build serves the gap layer. The bucket score remains under Custom weights.
       </dd>
     </div>
     <div>

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ChevronUp, ChevronDown } from 'lucide-svelte';
+  import ChevronUp from 'lucide-svelte/icons/chevron-up';
+  import ChevronDown from 'lucide-svelte/icons/chevron-down';
   import {
     colourPalette,
     cellTransparency,
@@ -7,9 +8,18 @@
     habitatSystem,
     normalizeColoursBySpecies,
     type HabitatSystem
-  } from '$lib/stores/map';
-  import { colourPalettes, type ColourPaletteId } from '$lib/map/colourPalettes';
-  import { type ColourScaleMode } from '$lib/map/colourScales';
+  } from '#lib/stores/map.ts';
+  import { colourPalettes } from '#lib/map/colourPalettes.ts';
+  import { type ColourScaleMode } from '#lib/map/colourScales.ts';
+  import {
+    coverageProfile,
+    membershipSource,
+    membershipSources,
+    profileFor,
+    switchCoverageProfile,
+    type MembershipSource
+  } from '#lib/map/coverageProfile.ts';
+  import { profileAvailability } from '#lib/stores/coverage.ts';
 
   let colourMenuOpen = $state(false);
   let colourControl: HTMLDivElement | undefined = $state();
@@ -29,8 +39,8 @@
 
   function setParameter(mode: Parameter, value: number) {
     const parameter = parameters[mode];
-    if (!Number.isFinite(value)) return;
-    if (value < parameter.min || value > parameter.max) return;
+    // NaN fails the range check; Jenks classes must also be whole numbers.
+    if (!(value >= parameter.min && value <= parameter.max)) return;
     if (mode === 'jenks' && !Number.isInteger(value)) return;
     colourScale.update((settings) => ({
       ...settings,
@@ -52,20 +62,36 @@
   );
   const activeGradientStops = $derived(activePalette.cssGradient.match(/#[0-9a-f]{6}/gi) ?? []);
 
-  function closeColourMenu() {
-    colourMenuOpen = false;
-  }
-
   function handleWindowClick(event: MouseEvent) {
-    if (colourMenuOpen && !colourControl?.contains(event.target as Node)) closeColourMenu();
+    if (colourMenuOpen && !colourControl?.contains(event.target as Node)) colourMenuOpen = false;
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && colourMenuOpen) {
-      closeColourMenu();
+      colourMenuOpen = false;
       colourButton?.focus({ preventScroll: true });
     }
   }
+
+  // The source button cycles the built membership datasets in a fixed order.
+  const source = membershipSource(coverageProfile);
+  const sourceLabels: Record<MembershipSource, { short: string; name: string; help: string }> = {
+    iucn: { short: 'IUCN', name: 'IUCN ranges', help: 'Species placed by IUCN range maps' },
+    gbif: {
+      short: 'GBIF',
+      name: 'GBIF records',
+      help: 'Species placed by filtered GBIF records; birds excluded'
+    },
+    combined: { short: 'Both', name: 'IUCN + GBIF', help: 'IUCN range maps plus GBIF records' }
+  };
+  const nextSource = $derived.by(() => {
+    const start = membershipSources.indexOf(source);
+    for (let step = 1; step < membershipSources.length; step += 1) {
+      const candidate = membershipSources[(start + step) % membershipSources.length];
+      if ($profileAvailability.available.has(profileFor(candidate, false))) return candidate;
+    }
+    return null;
+  });
 
   const systems: Array<{ value: HabitatSystem; label: string }> = [
     { value: '', label: 'All' },
@@ -152,6 +178,20 @@
       {/each}
     </div>
   </div>
+  {#if nextSource || $profileAvailability.loading}<div class="source-control">
+      <button
+        type="button"
+        class="source-button"
+        aria-describedby="source-tooltip"
+        disabled={!nextSource}
+        onclick={() => nextSource && switchCoverageProfile(profileFor(nextSource, false))}
+        >{sourceLabels[source].short}</button
+      >
+      <span id="source-tooltip" class="normalization-tooltip source-tooltip" role="tooltip"
+        >{sourceLabels[source].help}.{#if nextSource}
+          Click for {sourceLabels[nextSource].name}.{/if}</span
+      >
+    </div>{/if}
   <div class="normalization-control" class:is-open={colourMenuOpen} bind:this={colourControl}>
     <button
       type="button"
@@ -162,10 +202,7 @@
       aria-expanded={colourMenuOpen}
       aria-controls="map-colour-menu"
       aria-describedby="normalization-tooltip"
-      onclick={() => {
-        if (colourMenuOpen) closeColourMenu();
-        else colourMenuOpen = true;
-      }}
+      onclick={() => (colourMenuOpen = !colourMenuOpen)}
     >
       <svg
         class="gradient-bucket"
@@ -266,7 +303,7 @@
                 class:is-selected={$colourPalette === palette.id}
                 role="radio"
                 aria-checked={$colourPalette === palette.id}
-                onclick={() => colourPalette.set(palette.id as ColourPaletteId)}
+                onclick={() => colourPalette.set(palette.id)}
               >
                 <span
                   class="palette-option-swatch"
@@ -319,12 +356,59 @@
     position: relative;
     z-index: 6;
   }
+  /* The pills take whatever the colour and source buttons leave, up to 28.75rem. */
   .system-filter {
     display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 28.75rem;
   }
   .pill-tabs {
-    width: min(28.75rem, calc(100vw - 6.5rem));
+    width: 100%;
     height: var(--map-options-size);
+  }
+  .source-control {
+    position: relative;
+    display: inline-flex;
+  }
+  .source-button {
+    min-width: 4.5rem;
+    height: var(--map-options-size);
+    padding: 0 1rem;
+    border: 1px solid var(--color-tinted-cream);
+    border-radius: 9999px;
+    background: var(--color-light-cream);
+    /* The current source reads like the active system tab beside it. */
+    color: var(--color-accent-brown);
+    box-shadow:
+      0 1px 3px rgba(0, 0, 0, 0.04),
+      0 1px 2px rgba(0, 0, 0, 0.02);
+    font-family: var(--font-sans);
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      border-color 0.18s ease,
+      transform 0.18s ease;
+  }
+  .source-button:hover:not(:disabled) {
+    border-color: var(--color-gray-300);
+    color: var(--color-black);
+    transform: translateY(-1px);
+  }
+  .source-button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--color-primary-green-10);
+    border-color: var(--color-primary-green);
+  }
+  .source-button:disabled {
+    color: var(--color-gray-600);
+    cursor: default;
+  }
+  .source-control:hover .source-tooltip,
+  .source-control:focus-within .source-tooltip {
+    opacity: 1;
+    transform: translateY(0);
   }
   .pill-tab {
     width: auto;
@@ -357,13 +441,6 @@
     margin: 0;
     padding: 0.35rem 0.42rem 0.5rem;
     border: 0;
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
   }
   .scale-option {
     display: flex;
@@ -520,7 +597,7 @@
       font-size: 0.75rem;
     }
   }
-  @media (max-width: 380px) {
+  @media (max-width: 480px) {
     .pill-tabs {
       display: grid;
       grid-template-columns: repeat(4, auto);
@@ -556,10 +633,12 @@
       animation: none;
     }
     .normalization-button,
+    .source-button,
     .pill-indicator {
       transition: none;
     }
-    .normalization-button:hover {
+    .normalization-button:hover,
+    .source-button:hover:not(:disabled) {
       transform: none;
     }
   }

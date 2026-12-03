@@ -4,9 +4,9 @@ Historical harnesses and raw reports remain in the Git-ignored
 `archive/` only. They are not required for the supported build or test suite.
 Use `just data-benchmark` for current end-to-end measurements.
 
-The current post-pair workflow starts with `just data-aggregate`, or
-`just data-prepare` to include metadata and metrics. Pair/list aggregation now
-uses the [combined streaming path](pair_aggregation_performance.md).
+Metrics now reduce from the incidence matrix inside `just data-build`
+(`matrix/metrics.py`); the [retired pair aggregation](pair_aggregation_performance.md)
+no longer feeds them.
 The archived PC scripts remain
 historical reference: their per-pair string/parent conversions, polygon-attached
 metadata, repeated deduplication, and old DNA scoring are not used by the new

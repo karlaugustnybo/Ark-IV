@@ -48,7 +48,7 @@ def build_synonym_index(archive: Path, output: Path) -> Path:
                 WHERE nullif(trim(uid,chr(9)||chr(10)||chr(13)||' '),'') IS NOT NULL""",
                 [str(temporary)],
             )
-            count = c.execute("SELECT count(*) FROM synonyms").fetchone()[0]
+            count = c.execute("SELECT count(*) FROM synonyms").fetchall()[0][0]
             c.execute("COPY synonyms TO ? (FORMAT PARQUET,COMPRESSION ZSTD)", [str(indexed)])
         indexed.replace(output)
         atomic_json(stamp, {"input": identity, "rows": count, "output_sha256": sha256(output)})

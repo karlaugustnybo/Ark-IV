@@ -101,10 +101,6 @@ class JurisdictionIndex:
                     return self.codes[index]
         return ""
 
-    def code_for_cell(self, h3_index: str) -> str:
-        codes = self.codes_for_cell(h3_index)
-        return codes[0] if codes else ""
-
     def codes_for_cell(self, h3_index: str) -> tuple[str, ...]:
         """Return every boundary touched by the H3 cell polygon."""
         with self._predicate_lock:

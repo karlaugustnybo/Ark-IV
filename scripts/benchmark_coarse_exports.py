@@ -1,4 +1,6 @@
-"""Replay coarse exports from a pipeline benchmark without rebuilding spatial data.
+"""Replay coarse exports from a retired-runner benchmark without rebuilding spatial data.
+
+The benchmark root holds `config.json` (with a `boundaries` map) and `build.duckdb`.
 
 The source database and boundary files are read-only. Each invocation requires
 a new output directory; run before and after a change and compare artifact hashes.
@@ -75,7 +77,7 @@ def main() -> None:
             "load_boundaries",
             lambda: {name: JurisdictionIndex(path) for name, path in boundaries.items()},
         )
-        report["cells"] = connection.execute("SELECT count(*) FROM h3_res3_agg_all").fetchone()[0]
+        report["cells"] = connection.execute("SELECT count(*) FROM h3_res3_agg_all").fetchall()[0][0]
         measure("cell_boundaries", lambda: export_cell_boundaries(connection, output, indexes))
         snapshot = measure(
             "coarse_snapshot", lambda: export_coarse_snapshot(connection, output, indexes)

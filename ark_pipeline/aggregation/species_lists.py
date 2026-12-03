@@ -28,7 +28,9 @@ from ark_pipeline.runtime.provenance import (
 PAIR_SCHEMA = pa.schema([("h3_index", pa.uint64()), ("iucn_sis_id", pa.int64())])
 SUPPORT_SCHEMA = pa.schema([("h3_index", pa.uint64()), ("iucn_sis_id", pa.int64()), ("source_support", pa.uint8())])
 # Unknown routes have their own bit; never infer a route from a filename.
-SOURCE_BITS = {"polygon": 1, "point": 2, "hydrobasin": 4, "unknown": 8}
+# `occurrence`: a GBIF record cell from the presence matrix `G`, only in the
+# GBIF-only and combined membership views (`occurrences.membership`).
+SOURCE_BITS = {"polygon": 1, "point": 2, "hydrobasin": 4, "unknown": 8, "occurrence": 16}
 RES3_FILENAME = "h3_res3_species_global_merged.parquet"
 
 
@@ -112,14 +114,14 @@ def export_serving_lists(
         relations = output_root / "relations"
         receipt_path = relations / "receipt.json"
         if not receipt_path.is_file():
-            raise ValueError("finalized relations are missing; run just data-aggregate")
+            raise ValueError("finalized relations are missing")
         receipt = json.loads(receipt_path.read_text())
         inputs = {name: relations / f"{name}_pairs.parquet" for name in ("res3", "res7")}
         if not receipt_is_current(
             receipt_path, receipt.get("identity", {}), inputs,
             {name: signature(PAIR_SCHEMA) for name in inputs},
         ):
-            raise ValueError("finalized relations are stale or corrupt; run just data-aggregate")
+            raise ValueError("finalized relations are stale or corrupt")
         res7_source = sql_path(inputs["res7"])
         expected_partition_rows = receipt["totals"]["res7_relationships"]
     identity = {

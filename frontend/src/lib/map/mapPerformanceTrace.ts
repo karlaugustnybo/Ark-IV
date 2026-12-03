@@ -6,7 +6,7 @@ import {
   type MapPerformanceMonitor,
   type MapPerformanceResult,
   type MapPerformanceRunAggregate
-} from '$lib/map/mapPerformance';
+} from '#lib/map/mapPerformance.ts';
 
 export type MapPerformanceTraceSpecification = {
   scenario: 'zoom-10-res7-loading-pan' | 'res7-zoom-reversal' | 'multi-region-zoom-reversal';

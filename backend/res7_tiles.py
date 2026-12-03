@@ -71,12 +71,43 @@ def _available_base_cells_at_version(
 ) -> tuple[int, ...]:
     del directory_modified_ns  # It intentionally invalidates the directory scan.
     parts_dir = Path(parts_dir_string)
-    cells: list[int] = []
-    for path in parts_dir.glob("base_*.parquet"):
-        suffix = path.stem.removeprefix("base_")
-        if suffix.isdigit() and partition_schema_is_current(path):
-            cells.append(int(suffix))
-    return tuple(sorted(cells))
+    candidates = {
+        str(path): int(suffix)
+        for path in parts_dir.glob("base_*.parquet")
+        if (suffix := path.stem.removeprefix("base_")).isdigit()
+    }
+    if not candidates:
+        return ()
+    try:
+        columns = parquet_columns(list(candidates))
+    except duckdb.Error:
+        # An unreadable file fails the batch; validate one by one to skip only it.
+        return tuple(sorted(
+            cell for path, cell in candidates.items() if partition_schema_is_current(Path(path))
+        ))
+    return tuple(sorted(
+        cell for path, cell in candidates.items()
+        if REQUIRED_PARTITION_COLUMNS <= columns.get(path, set())
+    ))
+
+
+def parquet_columns(paths: list[str]) -> dict[str, set[str]]:
+    """Column names per Parquet file, from one footer scan of them all.
+
+    Opening each file separately costs ~10-20 ms on the external data disk,
+    which made serving startup and the first map-metadata request take seconds.
+    Raises `duckdb.Error` when any file is unreadable.
+    """
+    if not paths:
+        return {}
+    connection = duckdb.connect()
+    try:
+        rows = connection.execute(
+            "SELECT file_name, list(name) FROM parquet_schema(?) GROUP BY file_name", [paths]
+        ).fetchall()
+    finally:
+        connection.close()
+    return {name: set(columns) for name, columns in rows}
 
 
 def aggregate_coverage(parts_dir: Path | None) -> tuple[tuple[int, ...], int]:
@@ -96,10 +127,6 @@ def aggregate_coverage(parts_dir: Path | None) -> tuple[tuple[int, ...], int]:
         str(parts_dir), directory_modified_ns
     )
     return cells, directory_modified_ns
-
-
-def available_base_cells(parts_dir: Path | None) -> list[int]:
-    return list(aggregate_coverage(parts_dir)[0])
 
 
 def tile_bounds(z: int, x: int, y: int) -> tuple[float, float, float, float]:
@@ -145,8 +172,15 @@ def render_tile(
     eezs: tuple[str, ...] = (),
     conservation_path_string: str = "",
     conservation_frameworks: tuple[str, ...] = (),
+    gap_dir_string: str = "",
+    gap_version: str = "",
 ) -> bytes:
-    del coverage_version  # It participates in the cache key as parts appear.
+    """Compact cells `[h3, *METRICS]`, plus `gap`, `gap_rr` when a gap layer is given.
+
+    Gap values are the system's columns from `ark_pipeline.matrix.gap`
+    (6 significant digits), or null for a cell the layer does not cover.
+    """
+    del coverage_version, gap_version  # Both participate in the cache key.
     if system not in SYSTEM_NAMES:
         raise ValueError(f"Unknown ecosystem system: {system}")
     cells = cells_for_tile(z, x, y)
@@ -173,6 +207,21 @@ def render_tile(
             "ORDER BY h3_index",
             [[str(path) for path in paths], cells[0], cells[-1], cells],
         ).fetchall()
+        gap = {}
+        gap_paths = [
+            str(Path(gap_dir_string) / "res7" / path.name)
+            for path in paths
+            if gap_dir_string and (Path(gap_dir_string) / "res7" / path.name).is_file()
+        ]
+        if gap_paths:
+            gap = {
+                row[0]: row[1:]
+                for row in connection.execute(
+                    f'SELECT h3_index, "gap__{suffix}", "gap_rr__{suffix}" FROM read_parquet(?) '
+                    "WHERE h3_index BETWEEN ? AND ? AND h3_index = ANY(?)",
+                    [gap_paths, cells[0], cells[-1], cells],
+                ).fetchall()
+            }
     finally:
         connection.close()
     boundary_filters = {
@@ -193,7 +242,7 @@ def render_tile(
         for framework, (path, selected_codes) in boundary_filters.items()
         if path and selected_codes
     }
-    compact_cells: list[list[str | int]] = []
+    compact_cells: list[list[str | int | float | None]] = []
     for row in rows:
         if row[1] <= 0:
             continue
@@ -210,7 +259,11 @@ def render_tile(
         # Sending values positionally removes dozens of repeated JSON keys per
         # cell. Geometry is reconstructed by H3HexagonLayer on the GPU-friendly
         # instanced path.
-        compact_cells.append([row[0], *(int(value) for value in row[1:])])
+        cell: list[str | int | float | None] = [row[0], *(int(value) for value in row[1:])]
+        if gap_dir_string:
+            values = gap.get(row[0])
+            cell.extend((None, None) if values is None else (float(f"{value:.6g}") for value in values))
+        compact_cells.append(cell)
     return json.dumps(
         {"cells": compact_cells},
         separators=(",", ":"),

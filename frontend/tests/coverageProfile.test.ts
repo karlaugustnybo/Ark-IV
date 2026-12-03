@@ -1,6 +1,11 @@
 // @ts-expect-error -- Bun test types are excluded from the browser tsconfig
 import { describe, expect, test } from 'bun:test';
-import { selectedCoverageProfile, coverageUrl } from '../src/lib/map/coverageProfile';
+import {
+  coverageUrl,
+  membershipSource,
+  profileFor,
+  selectedCoverageProfile
+} from '../src/lib/map/coverageProfile';
 
 describe('coverage profiles', () => {
   test('replaces previous profile and preserves query parameters and fragment', () => {
@@ -16,6 +21,17 @@ describe('coverage profiles', () => {
   test('defaults to resident and selects explicit passage', () => {
     expect(selectedCoverageProfile('')).toBe('resident');
     expect(selectedCoverageProfile('?coverage_profile=with-passage')).toBe('with-passage');
+    expect(selectedCoverageProfile('?coverage_profile=combined')).toBe('combined');
+    expect(selectedCoverageProfile('?coverage_profile=unknown')).toBe('resident');
+  });
+  test('maps sources to profiles; passage applies to IUCN ranges only', () => {
+    expect(profileFor('iucn', false)).toBe('resident');
+    expect(profileFor('iucn', true)).toBe('with-passage');
+    expect(profileFor('gbif', true)).toBe('gbif');
+    expect(profileFor('combined', false)).toBe('combined');
+    for (const profile of ['resident', 'with-passage', 'gbif', 'combined'] as const) {
+      expect(profileFor(membershipSource(profile), profile === 'with-passage')).toBe(profile);
+    }
   });
   test('separates API, PMTiles, metadata and fine tile cache URLs', () => {
     for (const url of [

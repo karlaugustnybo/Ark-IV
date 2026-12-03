@@ -93,26 +93,26 @@ def screen_crosswalk(crosswalk: Path, evidence: Path, output: Path, *,
                 SELECT count(*) FROM input_crosswalk c FULL JOIN catalogue_scope s USING(iucn_sis_id)
                 WHERE c.iucn_sis_id IS NULL OR s.iucn_sis_id IS NULL
                    OR s.presence NOT IN ('SHARED','CATALOGUE_ONLY','TABULAR_ONLY')
-            ''').fetchone()[0]
-            count_scope, unique_scope = con.execute('SELECT count(*),count(DISTINCT iucn_sis_id) FROM catalogue_scope').fetchone()
+            ''').fetchall()[0][0]
+            count_scope, unique_scope = con.execute('SELECT count(*),count(DISTINCT iucn_sis_id) FROM catalogue_scope').fetchall()[0]
             if invalid_scope or count_scope != unique_scope:
                 raise ValueError('Catalogue scope identities do not reconcile')
             scope_join = 'JOIN catalogue_scope s USING(iucn_sis_id)'
             scope_select = 's.presence AS iucn_catalogue_presence,'
             scope_guard = "s.presence <> 'TABULAR_ONLY'"
-        total, unique = con.execute('SELECT count(*),count(DISTINCT iucn_sis_id) FROM evidence').fetchone()
+        total, unique = con.execute('SELECT count(*),count(DISTINCT iucn_sis_id) FROM evidence').fetchall()[0]
         mismatch = con.execute('''
             SELECT count(*) FROM (
                 (SELECT iucn_sis_id FROM input_crosswalk EXCEPT SELECT iucn_sis_id FROM evidence)
                 UNION ALL
                 (SELECT iucn_sis_id FROM evidence EXCEPT SELECT iucn_sis_id FROM input_crosswalk)
             )
-        ''').fetchone()[0]
+        ''').fetchall()[0][0]
         pair_mismatch = con.execute('''
             SELECT count(*) FROM input_crosswalk c JOIN evidence e USING(iucn_sis_id)
             WHERE coalesce(c.matched_ncbi_species_taxid,c.review_candidate_ncbi_taxid,'')
                   <> coalesce(e.ncbi_taxid,'')
-        ''').fetchone()[0]
+        ''').fetchall()[0][0]
         if total != unique or mismatch or pair_mismatch:
             raise ValueError('External evidence does not reconcile with crosswalk identities')
         category_cases = ' '.join(f"WHEN '{code}' THEN '{label}'" for code, label in CATEGORY_LABELS.items())
@@ -143,7 +143,7 @@ def screen_crosswalk(crosswalk: Path, evidence: Path, output: Path, *,
                    count(*) FILTER (WHERE pre_external_review_transfer_eligible
                                       AND external_transfer_block_reason='NOT_IN_CURRENT_IUCN_CATALOGUE')
             FROM screened
-        ''').fetchone()))
+        ''').fetchall()[0]))
 
 
 def audit(root: Path, crosswalk: Path, output: Path, *, scope: Path | None = None) -> dict:

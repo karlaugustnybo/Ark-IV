@@ -9,7 +9,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from asyncpg import UndefinedColumnError
 from litestar import get
 from litestar.datastructures import State
 from litestar.exceptions import HTTPException
@@ -17,8 +16,8 @@ from litestar.params import FromPath, FromQuery
 
 from ark_pipeline.builders.phylogenetic import load_generation
 from ark_pipeline.dna_evidence import DnaRule
-from backend.coverage_profiles import RequestSettings
-from backend.db import get_pool
+from backend.coverage_profiles import ProfileId, RequestSettings
+from backend.store import get_store
 
 
 @dataclass
@@ -134,7 +133,7 @@ async def phylogenetic_scenario(
     species_id: FromQuery[str | None] = None, nearest: FromQuery[bool] = False,
     expected_scenario: FromQuery[str | None] = None,
     cr: FromQuery[float] = 4, en: FromQuery[float] = 3, vu: FromQuery[float] = 2, nt: FromQuery[float] = 1, dd: FromQuery[float] = 2, lc: FromQuery[float] = .1,
-    coverage_profile: FromQuery[Literal['resident', 'with-passage']] = 'resident',
+    coverage_profile: FromQuery[ProfileId] = 'resident',
 ) -> PhylogeneticPage:
     try:
         return await asyncio.to_thread(scenario_page, rule, min_busco,
@@ -144,16 +143,13 @@ async def phylogenetic_scenario(
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
-@get('/api/species/{gbif_accepted_id:str}/assessment', operation_id='getAssessmentDetails')
-async def assessment_details(state: State, gbif_accepted_id: FromPath[str],
-                             coverage_profile: FromQuery[Literal['resident', 'with-passage']] = 'resident') -> AssessmentDetails:
+@get('/api/species/{ark_id:int}/assessment', operation_id='getAssessmentDetails')
+async def assessment_details(state: State, ark_id: FromPath[int],
+                             coverage_profile: FromQuery[ProfileId] = 'resident') -> AssessmentDetails:
     try:
-        row = await get_pool(state).fetchrow('''SELECT iucn_sis_id, iucn_assessment_id,
-            iucn_population_trend, iucn_assessment_date, iucn_assessment_scope,
-            iucn_threat_classifications, iucn_attributes_source_sha256
-            FROM species WHERE gbif_accepted_id=$1''', gbif_accepted_id)
-    except UndefinedColumnError as error:
+        row = get_store(state).assessment(ark_id)
+    except LookupError as error:
         raise HTTPException(status_code=503, detail='Assessment detail fields have not been loaded') from error
     if row is None:
         raise HTTPException(status_code=404, detail='Species not found')
-    return AssessmentDetails(**dict(row))
+    return AssessmentDetails(**row)

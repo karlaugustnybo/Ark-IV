@@ -100,7 +100,7 @@ def record_prepared(args: argparse.Namespace) -> dict:
                 (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
                 UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
             )
-        """, [str(coarse_source)]).fetchone()[0]
+        """, [str(coarse_source)]).fetchall()[0][0]
         if mismatch:
             raise ValueError("Coarse metrics do not match this source generation; rerun just data-prepare")
     _validation_phase("fine partition receipts and input identities")
@@ -180,7 +180,7 @@ def validate_exports(report: dict) -> None:
         raise ValueError("Passage exports require a receipt-verified explicit passage supplement beside species metadata")
     required = {"species.parquet", "species_systems.parquet", "cell_species_lists.parquet"}
     if exports and not required <= exports.keys():
-        raise ValueError("Incomplete PostgreSQL export set")
+        raise ValueError("Incomplete serving export set")
     with duckdb.connect(report["files"]["build_duckdb"]["path"], read_only=True) as connection:
         configure_duckdb(connection)
         _validation_phase("fine-to-coarse source membership")
@@ -207,7 +207,7 @@ def validate_exports(report: dict) -> None:
                 WITH expected AS ({expected}), actual AS ({actual})
                 SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
                 UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected))
-            """, [report["files"][name]["path"]]).fetchone()[0]
+            """, [report["files"][name]["path"]]).fetchall()[0][0]
             if mismatch:
                 raise ValueError(f"Consumed {name} metadata does not match prepared build")
         _validation_phase("coarse metrics")
@@ -250,9 +250,9 @@ def validate_exports(report: dict) -> None:
                 WITH expected AS ({query}), actual AS ({actual})
                 SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
                 UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected))
-            """, [path]).fetchone()[0]
+            """, [path]).fetchall()[0][0]
             if mismatch:
-                raise ValueError(f"PostgreSQL export does not match prepared build: {name}")
+                raise ValueError(f"Serving export does not match prepared build: {name}")
 
 
 def validate_fine_membership(connection: duckdb.DuckDBPyConnection, report: dict) -> None:
@@ -271,7 +271,7 @@ def validate_fine_membership(connection: duckdb.DuckDBPyConnection, report: dict
         actual AS MATERIALIZED (SELECT DISTINCT h3_cell, unnest(species_ids) AS species_id FROM read_parquet(?))
         SELECT count(*) FROM ((SELECT * FROM expected EXCEPT SELECT * FROM actual)
         UNION ALL (SELECT * FROM actual EXCEPT SELECT * FROM expected))
-    """, [sources, report["files"]["coarse_source"]["path"]]).fetchone()[0]
+    """, [sources, report["files"]["coarse_source"]["path"]]).fetchall()[0][0]
     if mismatch:
         raise ValueError("Coarse source does not match fine parent membership; rerun just data-prepare")
 
@@ -308,7 +308,7 @@ def validate_coarse_metrics(connection: duckdb.DuckDBPyConnection) -> None:
             expected AS ({' UNION ALL '.join(expected)})
             SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
             UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected))
-        """).fetchone()[0]
+        """).fetchall()[0][0]
         if mismatch:
             raise ValueError("Coarse scored metrics do not match current dimensions and membership; rerun just data-prepare")
 
@@ -348,7 +348,7 @@ def validate_coarse_snapshot(connection: duckdb.DuckDBPyConnection, report: dict
                     (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
                     UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected))),
                     (SELECT count(*) FROM actual)
-            """).fetchone()
+            """).fetchall()[0]
         finally:
             connection.unregister("prepared_snapshot")
             batches.close()
@@ -379,7 +379,7 @@ def validate_coarse_membership(report: dict) -> None:
             actual AS (SELECT h3_index, list_sort(gbif_ids) AS gbif_ids FROM build.H3Res3Species)
             SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
             UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected))
-        """).fetchone()[0]
+        """).fetchall()[0][0]
         if mismatch:
             raise ValueError("Consumed coarse membership does not match prepared build; rerun just data-prepare")
         nonidentity = connection.execute(f"""
@@ -389,7 +389,7 @@ def validate_coarse_membership(report: dict) -> None:
                 CAST({mapping['target_column']} AS VARCHAR) AS serving_id FROM read_parquet(?))
             SELECT count(*) FROM used JOIN mapping USING (source_id)
             WHERE serving_id IS DISTINCT FROM source_id
-        """, [files["coarse_source"]["path"], str(crosswalk)]).fetchone()[0]
+        """, [files["coarse_source"]["path"], str(crosswalk)]).fetchall()[0][0]
         if nonidentity:
             raise ValueError("Managed fine serving requires identity source-to-serving IDs for used species: "
                 "native fine metrics and detail readers use raw IDs directly; prepare matching SIS-valued "
@@ -794,7 +794,7 @@ def build_locked(args: argparse.Namespace) -> dict:
         connection.execute("SET memory_limit=?", [args.memory_limit])
         connection.execute(f"SET temp_directory={sql_path(args.scratch_dir)}")
         metric_names = ", ".join(f'"{column}"' for column in METRIC_COLUMNS)
-        coarse_count = connection.execute("SELECT count(*) FROM h3_res3_agg_all").fetchone()[0]
+        coarse_count = connection.execute("SELECT count(*) FROM h3_res3_agg_all").fetchall()[0][0]
         coarse_query = f"WITH metrics(h3_index, {metric_names}) AS ({wide_aggregate_query(3)}) SELECT * FROM metrics ORDER BY h3_index"
         jobs = [("coarse", 3, coarse_query, coarse_count,
                  prepared["files"]["build_duckdb"])]
